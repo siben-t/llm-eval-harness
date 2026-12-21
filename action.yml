@@ -1,0 +1,36 @@
+name: LLM evaluation gate
+description: Fail the build unless a judge, a grader, an agent or a new model is proven inside your limits.
+author: Pelas AI
+branding:
+  icon: check-square
+  color: yellow
+inputs:
+  tool:
+    description: Which check to run (judge_audit, agent_eval, compare, golden, cli, prove or scorecard).
+    required: true
+  args:
+    description: Its command line, as you would type it. Quotes work.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.12"
+    - shell: bash
+      run: python -m pip install --quiet pandas numpy
+    - shell: bash
+      env:
+        TOOL: ${{ inputs.tool }}
+        ARGS: ${{ inputs.args }}
+        HOME_OF_TOOLS: ${{ github.action_path }}
+      # split like a shell would, and handed over without a shell reading it
+      run: |
+        python - <<'PY'
+        import os, shlex, subprocess, sys
+        tool = os.environ["TOOL"]
+        if tool not in ("judge_audit", "agent_eval", "compare", "golden", "cli", "prove", "scorecard"):
+            sys.exit(f"unknown tool {tool!r}")
+        script = os.path.join(os.environ["HOME_OF_TOOLS"], tool + ".py")
+        sys.exit(subprocess.call([sys.executable, script, *shlex.split(os.environ["ARGS"])]))
+        PY

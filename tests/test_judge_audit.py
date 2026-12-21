@@ -222,14 +222,21 @@ def run(*args):
 
 def test_cli_gates_fail_on_the_planted_judge(tmp_path):
     out = tmp_path / "audit.json"
-    r = run("--pairwise", "data/judge_pairwise.jsonl", "--binary", "data/judge_binary.jsonl",
-            "--own", "judge_alpha=model_alpha", "--own", "judge_beta=model_beta",
-            "--fail-position-bias", "0.10", "--fail-beta", "0.15", "--fail-drift", "0.10",
-            "--json", str(out), "--quiet")
+    gates = ["--pairwise", "data/judge_pairwise.jsonl", "--binary", "data/judge_binary.jsonl",
+             "--own", "judge_alpha=model_alpha", "--own", "judge_beta=model_beta",
+             "--fail-position-bias", "0.10", "--fail-beta", "0.15", "--fail-drift", "0.10",
+             "--json", str(out), "--quiet"]
+    r = run(*gates, "--monitor")
     assert r.returncode == EXIT_FAIL, r.stderr
     d = json.loads(out.read_text())
-    failing = {f.split(":")[0] for f in d["gates"]["failures"]}
-    assert failing == {"judge_alpha"}
+    assert {f.split(":")[0] for f in d["gates"]["failures"]} == {"judge_alpha"}      # the only proven faults
+    # as a release gate it also stops on what the sample can't settle, and says so
+    assert run(*gates).returncode == EXIT_FAIL
+    d = json.loads(out.read_text())
+    states = {(r["subject"], r["check"]): r["state"] for r in d["readings"] if r["limit"] is not None}
+    assert states["judge_alpha", "position bias"] == states["judge_alpha", "self-preference"] == "blocked"
+    assert states["judge_beta", "position bias"] == states["judge_beta", "self-preference"] == "verified"
+    assert states["judge_gamma", "position bias"] == "not settled"                   # -0.085, against 0.10
     for key in ("position_bias", "self_preference", "directional_bias",
                 "capability_leniency", "drift", "label_free_vs_truth", "ensemble"):
         assert key in d

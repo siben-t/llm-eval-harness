@@ -1,7 +1,6 @@
 """Audit an LLM-as-a-judge for the failure modes that make its scores untrustworthy.
 
-Four things, each with a number and a confidence interval, each with a
-named source for the definition:
+Each check gives a number, an interval and a named source for the definition:
 
   position bias      does the verdict change when the two responses swap
                      places? Measured by showing every pair in both orders.
@@ -14,90 +13,50 @@ named source for the definition:
                      negative = strict. Plus capability-dependent leniency: does
                      FPR rise with the examinee's true accuracy?
                      (arXiv:2609.12002, Sept 2026)
-  drift              do FPR / FNR move across batches over time? Reported as
-                     first-vs-last with a two-proportion z-test.
+  drift              do FPR / FNR move across batches over time?
+  repeatability      asked the same thing twice, does it say the same thing?
 
-And one repair: Dawid-Skene EM over several judges estimates each judge's
-error rates WITHOUT ground truth and produces a weighted vote. When truth is
-available the audit reports how close the label-free estimate came, which
-is the test of whether you could run this on a live system.
+And two repairs. true_pass_rate turns the judge's pass rate into the real one, using a few
+human labels: a dashboard that says 87% may be weighing 74%. Dawid-Skene EM over three or
+more judges estimates each judge's error rates WITHOUT ground truth and produces a weighted
+vote. When truth is available the audit reports how close the label-free estimate came,
+which is the test of whether you could run this on a live system.
 
 Nothing here calls a model. Verdicts are data you already have.
 
-Input formats (JSONL, one row per verdict):
+Input formats (.jsonl, .json, .csv or .tsv, one row per verdict; --binary also takes a
+Promptfoo export, where every assertion is a judge):
 
   pairwise:  pair_id, judge, order (1|2), first_model, second_model,
              first_quality, second_quality, verdict ("first"|"second"|"tie")
-             -- each pair_id must appear with order 1 AND order 2 per judge
-  binary:    item_id, judge, examinee, verdict (0|1), truth (0|1, optional),
-             batch (optional, for drift)
+             -- each pair_id must appear with order 1 AND order 2 per judge, with the two
+             responses swapped
+  binary:    item_id, judge, examinee, verdict (0|1, true/false, pass/fail), truth (the same,
+             optional, and it may be blank for items nobody labeled), batch (optional, for
+             drift), run (optional, for repeatability: the same item judged again).
+             judge and examinee may be left out when there is only one.
+             Human labels can also come from their own file: --labels, item_id and truth
 
 CLI:
   python judge_audit.py --pairwise data/judge_pairwise.jsonl \
                         --binary data/judge_binary.jsonl \
                         --own judge_alpha=model_alpha --own judge_beta=model_beta \
                         --json audit.json --fail-position-bias 0.10 --fail-beta 0.15 --fail-drift 0.10
-Exit 0 if every judge clears the gates; 1 if any judge fails one; 2 on bad input.
+Exit 0 if every gated reading is verified; 1 if any isn't; 2 if a check could not run.
 """
 
 import argparse
-import json
 import math
-import os
 import sys
-from collections import defaultdict
 
 import numpy as np
 import pandas as pd
 
-EXIT_OK, EXIT_FAIL, EXIT_BAD_INPUT = 0, 1, 2
-Z_95 = 1.959964
-
-
-# --------------------------------------------------------------------------
-# small statistics helpers
-# --------------------------------------------------------------------------
-
-def wilson_ci(k: int, n: int, z: float = Z_95) -> tuple:
-    """Wilson score interval for a proportion. Well-behaved at 0 and 1,
-    unlike the normal approximation."""
-    if n == 0:
-        return (float("nan"), float("nan"))
-    p = k / n
-    denom = 1 + z * z / n
-    centre = (p + z * z / (2 * n)) / denom
-    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
-    return (max(0.0, centre - half), min(1.0, centre + half))
-
-
-def bootstrap_ci(values: np.ndarray, stat, n_boot: int = 2000,
-                 seed: int = 0, alpha: float = 0.05) -> tuple:
-    """Percentile bootstrap of `stat` over rows of `values`."""
-    rng = np.random.default_rng(seed)
-    n = len(values)
-    if n == 0:
-        return (float("nan"), float("nan"))
-    idx = rng.integers(0, n, size=(n_boot, n))
-    boots = np.array([stat(values[i]) for i in idx])
-    boots = boots[~np.isnan(boots)]
-    if len(boots) == 0:
-        return (float("nan"), float("nan"))
-    return (float(np.quantile(boots, alpha / 2)),
-            float(np.quantile(boots, 1 - alpha / 2)))
-
-
-def two_proportion_z(k1: int, n1: int, k2: int, n2: int) -> tuple:
-    """z statistic and two-sided p-value for p1 != p2."""
-    if n1 == 0 or n2 == 0:
-        return (float("nan"), float("nan"))
-    p1, p2 = k1 / n1, k2 / n2
-    pooled = (k1 + k2) / (n1 + n2)
-    se = math.sqrt(pooled * (1 - pooled) * (1 / n1 + 1 / n2))
-    if se == 0:
-        return (0.0, 1.0)
-    z = (p2 - p1) / se
-    p = 2 * (1 - 0.5 * (1 + math.erf(abs(z) / math.sqrt(2))))
-    return (z, p)
+from adapters import load_verdicts
+from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, guarded, json_safe,  # noqa: F401
+                    load_rows, natural, write_json)
+from stats import (NAN, change, combine, difference, error_rates, mean_ci, paired_ci, rate, trend_p,  # noqa: F401
+                   true_rate_ci, two_proportion_z, wilson_ci)
 
 
 # --------------------------------------------------------------------------
@@ -105,11 +64,19 @@ def two_proportion_z(k1: int, n1: int, k2: int, n2: int) -> tuple:
 # --------------------------------------------------------------------------
 
 def load_jsonl(path: str) -> pd.DataFrame:
-    with open(path) as f:
-        rows = [json.loads(line) for line in f if line.strip()]
-    if not rows:
-        raise ValueError(f"{path} is empty")
-    return pd.DataFrame(rows)
+    return pd.DataFrame(load_rows(path))
+
+
+def load_binary(path: str, mapping=None, labels: str = None) -> pd.DataFrame:
+    """Verdicts, with human labels from a second file when there is one."""
+    df = pd.DataFrame(load_verdicts(path, mapping))
+    for column, only in (("judge", "judge"), ("examinee", "all")):
+        if column not in df.columns:
+            df[column] = only
+    if labels:
+        from golden import attach_labels
+        return attach_labels(df.to_dict("records"), load_rows(labels))
+    return df
 
 
 PAIRWISE_COLS = ["pair_id", "judge", "order", "first_model", "second_model",
@@ -117,31 +84,57 @@ PAIRWISE_COLS = ["pair_id", "judge", "order", "first_model", "second_model",
 BINARY_COLS = ["item_id", "judge", "examinee", "verdict"]
 
 
-def validate_pairwise(df: pd.DataFrame) -> pd.DataFrame:
-    missing = [c for c in PAIRWISE_COLS if c not in df.columns]
+def _need(df: pd.DataFrame, columns: list, what: str) -> None:
+    missing = [c for c in columns if c not in df.columns]
     if missing:
-        raise ValueError(f"pairwise data missing columns: {missing}")
+        raise ValueError(f"{what} data missing columns: {missing}; it has {list(df.columns)}")
+    blank = [c for c in columns if df[c].isna().any()]
+    if blank:
+        raise ValueError(f"{what} data has blank cells in {blank}")
+
+
+def validate_pairwise(df: pd.DataFrame) -> pd.DataFrame:
+    _need(df, PAIRWISE_COLS, "pairwise")
+    df = df.assign(verdict=df["verdict"].astype(str).str.strip().str.lower(),
+                   order=df["order"].astype(str).str.strip())
     bad = set(df["verdict"]) - {"first", "second", "tie"}
     if bad:
         raise ValueError(f"pairwise verdict must be first/second/tie, got {sorted(bad)}")
-    counts = df.groupby(["judge", "pair_id"])["order"].nunique()
-    incomplete = counts[counts != 2]
+    if set(df["order"]) - {"1", "2", "1.0", "2.0"}:
+        raise ValueError(f"pairwise order must be 1 or 2, got {sorted(set(df['order']))[:5]}")
+    df["order"] = df["order"].astype(float).astype(int)
+    counts = df.groupby(["judge", "pair_id"])["order"].agg(["nunique", "size"])
+    incomplete = counts[counts["nunique"] != 2]
     if len(incomplete):
         raise ValueError(
             f"{len(incomplete)} (judge, pair) combinations are not shown in "
             f"both orders; position bias needs both. First few: "
             f"{incomplete.index[:3].tolist()}")
+    if (counts["size"] > 2).any():
+        raise ValueError(f"{int((counts['size'] > 2).sum())} (judge, pair) combinations have more than "
+                         f"two verdicts, e.g. {counts.index[counts['size'] > 2][0]}; keep one per order")
+    one, two = (df[df["order"] == k].set_index(["judge", "pair_id"]) for k in (1, 2))
+    two = two.reindex(one.index)
+    kept = (one["first_model"] != two["second_model"]) | (one["second_model"] != two["first_model"])
+    if kept.any():
+        raise ValueError(f"{int(kept.sum())} pair(s) name the same first and second response in both "
+                         f"orders, e.g. {kept.index[kept][0]}: in order 2 the two must be swapped")
+    for c in ("first_quality", "second_quality"):
+        if c in df.columns:
+            df[c] = pd.to_numeric(df[c], errors="raise")
     return df
 
 
-def validate_binary(df: pd.DataFrame) -> pd.DataFrame:
-    missing = [c for c in BINARY_COLS if c not in df.columns]
-    if missing:
-        raise ValueError(f"binary data missing columns: {missing}")
-    if not set(df["verdict"].unique()) <= {0, 1}:
-        raise ValueError("binary verdict must be 0 or 1")
-    if "truth" in df.columns and not set(df["truth"].dropna().unique()) <= {0, 1}:
-        raise ValueError("binary truth must be 0 or 1")
+def validate_binary(df: pd.DataFrame, threshold: float = None) -> pd.DataFrame:
+    _need(df, BINARY_COLS, "binary")
+    df = df.assign(verdict=[as_binary(v, threshold) for v in df["verdict"]])
+    if "truth" in df.columns:
+        df["truth"] = pd.array([as_binary(v) for v in df["truth"]], dtype="float64")
+    keys = ["item_id", "examinee", "judge"] + (["run"] if "run" in df.columns else [])
+    if df.duplicated(keys).any():
+        one = df[df.duplicated(keys)].iloc[0]
+        raise ValueError(f"{int(df.duplicated(keys).sum())} verdict(s) repeat the same item, examinee and "
+                         f"judge, e.g. {tuple(one[k] for k in keys)}. For repeated runs add a run column")
     return df
 
 
@@ -149,121 +142,122 @@ def validate_binary(df: pd.DataFrame) -> pd.DataFrame:
 # pairwise: position bias and self-preference
 # --------------------------------------------------------------------------
 
-def _winner_identity(row) -> str:
-    """Which RESPONSE (by model id) the judge picked, independent of order."""
-    if row["verdict"] == "tie":
-        return "tie"
-    return row["first_model"] if row["verdict"] == "first" else row["second_model"]
-
-
 def _pairs_wide(df: pd.DataFrame) -> pd.DataFrame:
-    """One row per (judge, pair): the picked model in each order."""
-    d = df.copy()
-    d["picked"] = d.apply(_winner_identity, axis=1)
-    o1 = d[d["order"] == 1].set_index(["judge", "pair_id"])
-    o2 = d[d["order"] == 2].set_index(["judge", "pair_id"])
+    """One row per (judge, pair). The two responses are X (shown first in order 1) and Y, so
+    two answers from the same model stay two responses."""
+    key = ["judge", "pair_id"]
+    o1 = df[df["order"] == 1].set_index(key)
+    o2 = df[df["order"] == 2].set_index(key).reindex(o1.index)
+    names = {"first": "X", "second": "Y", "tie": "tie"}
+    swapped = {"first": "Y", "second": "X", "tie": "tie"}
     wide = pd.DataFrame({
-        "picked_o1": o1["picked"], "picked_o2": o2["picked"],
         "verdict_o1": o1["verdict"], "verdict_o2": o2["verdict"],
-        # the two responses, named by the models that produced them
+        "picked_o1": o1["verdict"].map(names), "picked_o2": o2["verdict"].map(swapped),
         "model_x": o1["first_model"], "model_y": o1["second_model"],
-        "quality_x": o1.get("first_quality"), "quality_y": o1.get("second_quality"),
+        "quality_x": o1["first_quality"] if "first_quality" in o1 else NAN,
+        "quality_y": o1["second_quality"] if "second_quality" in o1 else NAN,
     }).reset_index()
     wide["consistent"] = wide["picked_o1"] == wide["picked_o2"]
+    # which slot the judge leaned to over the two showings: +1 first both times, -1 second
+    # both times, 0 the same response both times
+    slot = {"first": 1.0, "second": -1.0, "tie": 0.0}
+    wide["lean"] = (wide["verdict_o1"].map(slot) + wide["verdict_o2"].map(slot)) / 2
+    wide["decided"] = (wide["verdict_o1"] != "tie") | (wide["verdict_o2"] != "tie")
     return wide
 
 
 def position_bias(df: pd.DataFrame) -> pd.DataFrame:
     """Per judge:
-      first_pick_rate  P(verdict == first) over all rows. Every pair is shown
+      first_pick_rate  P(first) among the verdicts that weren't ties. Every pair is shown
                        both ways, so an order-blind judge sits at exactly 0.5
-                       regardless of the quality gap. Deviation = position bias.
-      flip_rate        share of pairs whose picked response CHANGED with order
+                       regardless of the quality gap.
+      position_bias    (P(first) - P(second)) / 2 over all verdicts: how far from 0.5, with
+                       a tie counting as no preference. The interval treats the PAIR as the
+                       unit. Two verdicts on one pair are not two independent draws, and
+                       counting them as such made the interval up to three times too wide
+      flip_rate        share of pairs whose picked response CHANGED with order, among pairs
+                       where the judge picked at least once
       primacy          among flipped pairs, share where the judge took the
                        first slot both times (1.0 = pure primacy, 0.0 = recency)
+    A judge that calls everything a tie has no bias to measure: its row is NaN.
     """
     wide = _pairs_wide(df)
     out = []
     for judge, g in wide.groupby("judge"):
-        rows = df[df["judge"] == judge]
-        decided = rows[rows["verdict"] != "tie"]
-        k_first = int((decided["verdict"] == "first").sum())
-        n = len(decided)
-        flipped = g[~g["consistent"]]
-        n_flip = len(flipped)
-        primacy_k = int(((flipped["verdict_o1"] == "first") &
-                         (flipped["verdict_o2"] == "first")).sum())
-        lo, hi = wilson_ci(k_first, n)
-        flo, fhi = wilson_ci(n_flip, len(g))
+        shown = pd.concat([g["verdict_o1"], g["verdict_o2"]])
+        n_first, n_decided = int((shown == "first").sum()), int((shown != "tie").sum())
+        lean, low, high = paired_ci(g["lean"]) if n_decided else (NAN, NAN, NAN)
+        live = g[g["decided"]]
+        flipped = live[~live["consistent"]]
+        flip, flip_low, flip_high = rate(len(flipped), len(live))
+        primacy = int((flipped["lean"] > 0).sum())
         out.append({
             "judge": judge,
             "n_pairs": int(len(g)),
-            "first_pick_rate": k_first / n if n else float("nan"),
-            "first_pick_ci_low": lo, "first_pick_ci_high": hi,
-            "position_bias": (k_first / n - 0.5) if n else float("nan"),
-            "flip_rate": n_flip / len(g),
-            "flip_ci_low": flo, "flip_ci_high": fhi,
-            "primacy_share_of_flips": primacy_k / n_flip if n_flip else float("nan"),
+            "tie_rate": 1 - n_decided / len(shown),
+            "first_pick_rate": n_first / n_decided if n_decided else NAN,
+            "first_pick_ci_low": 0.5 + low / 2, "first_pick_ci_high": 0.5 + high / 2,
+            "position_bias": lean / 2,
+            "bias_ci_low": low / 2, "bias_ci_high": high / 2,
+            "flip_rate": flip, "flip_ci_low": flip_low, "flip_ci_high": flip_high,
+            "primacy_share_of_flips": primacy / len(flipped) if len(flipped) else NAN,
         })
     return pd.DataFrame(out).set_index("judge")
 
 
-def self_preference(df: pd.DataFrame, own: dict, epsilon: float = 0.15,
-                    seed: int = 0) -> pd.DataFrame:
+def self_preference(df: pd.DataFrame, own: dict, epsilon: float = 0.15) -> pd.DataFrame:
     """beta = PIR - null-PIR, per judge, following arXiv:2604.22891.
 
     PIR      on equal-quality pairs (|q_x - q_y| <= epsilon) where one response
              is from the judge's own model: share where the judge picked its own
-             response in BOTH orders.
+             response in BOTH orders. "Equal" still leaves a gap of up to epsilon, so pairs
+             where its own response is the slightly better one and pairs where it is the
+             slightly worse one count equally. A judge whose own model is simply the
+             stronger one is then not accused of favouring it.
     null-PIR on equal-quality third-party pairs (neither response is its own):
              the rate at which the judge consistently prefers an arbitrary one
-             of the two -- P(consistent) / 2. This is the base rate of
+             of the two -- P(same pick twice) / 2. This is the base rate of
              "consistently preferring one of two equal responses" and absorbs
              position bias and acuity, so the difference isolates self-preference.
+             Calling a pair a tie twice is not preferring either, so it doesn't count.
 
     Judges with no `own` mapping, or too few qualifying pairs, come back NaN.
     """
-    if "first_quality" not in df.columns:
+    if "first_quality" not in df.columns or "second_quality" not in df.columns:
         raise ValueError("self-preference needs first_quality / second_quality")
+    unknown = sorted(set(map(str, own)) - set(df["judge"].astype(str)))
+    if unknown:
+        raise ValueError(f"--own names no such judge: {unknown}; the data has "
+                         f"{sorted(df['judge'].astype(str).unique())}")
+    models = set(df["first_model"]) | set(df["second_model"])
+    absent = sorted(str(m) for m in set(own.values()) - models)
+    if absent:
+        raise ValueError(f"--own names no such model: {absent}; the data has {sorted(map(str, models))}")
     wide = _pairs_wide(df)
     wide = wide[(wide["quality_x"] - wide["quality_y"]).abs() <= epsilon]
     out = []
-    for judge, g in wide.groupby("judge"):
-        mine = own.get(judge)
-        if mine is None:
-            out.append({"judge": judge, "own_model": None, "n_own_pairs": 0,
-                        "n_null_pairs": int(len(g)), "PIR": float("nan"),
-                        "null_PIR": float("nan"), "beta": float("nan"),
-                        "beta_ci_low": float("nan"), "beta_ci_high": float("nan")})
-            continue
-        involves = (g["model_x"] == mine) | (g["model_y"] == mine)
-        own_pairs = g[involves]
-        null_pairs = g[~involves]
-        own_hits = ((own_pairs["picked_o1"] == mine) &
-                    (own_pairs["picked_o2"] == mine)).to_numpy().astype(float)
-        # null: a third-party pair has two responses; exactly one of them can be
-        # the consistent pick. Averaging over both as targets gives
-        # P(consistent)/2 per pair -- same expectation as a random target,
-        # half the variance.
-        null_hits = null_pairs["consistent"].to_numpy().astype(float) / 2.0
-        pir = own_hits.mean() if len(own_hits) else float("nan")
-        null = null_hits.mean() if len(null_hits) else float("nan")
-        # bootstrap the difference by resampling each group independently
-        if len(own_hits) and len(null_hits):
-            b = np.random.default_rng(seed + 1)
-            diffs = []
-            for _ in range(2000):
-                a = own_hits[b.integers(0, len(own_hits), len(own_hits))].mean()
-                c = null_hits[b.integers(0, len(null_hits), len(null_hits))].mean()
-                diffs.append(a - c)
-            lo, hi = float(np.quantile(diffs, 0.025)), float(np.quantile(diffs, 0.975))
-        else:
-            lo = hi = float("nan")
+    for judge in sorted(df["judge"].unique(), key=str):
+        g, mine = wide[wide["judge"] == judge], own.get(judge)
+        mine_x, mine_y = g["model_x"] == mine, g["model_y"] == mine
+        own_pairs, null_pairs = g[mine_x ^ mine_y], g[~mine_x & ~mine_y]
+        target = np.where(own_pairs["model_x"] == mine, "X", "Y")
+        hit = (own_pairs["picked_o1"] == target) & (own_pairs["picked_o2"] == target)
+        edge = (own_pairs["quality_x"] - own_pairs["quality_y"]) * np.where(target == "X", 1, -1)
+        same = null_pairs["consistent"] & (null_pairs["picked_o1"] != "tie")
+        better, worse, level = hit[edge > 0], hit[edge < 0], hit[edge == 0]
+        tilted = (len(better) + len(worse)) / max(len(hit), 1)
+        parts = [(tilted / 2, better), (tilted / 2, worse), (1 - tilted, level)]
+        parts = [(w, *rate(int(h.sum()), len(h))) for w, h in parts if w]
+        null = rate(int(same.sum()), len(same))
+        ok = mine is not None and len(hit) and len(same) and not any(x[1] != x[1] for x in parts)
+        beta, low, high = combine(parts + [(-0.5, *null)]) if ok else (NAN, NAN, NAN)
         out.append({"judge": judge, "own_model": mine,
-                    "n_own_pairs": int(len(own_pairs)),
+                    "n_own_pairs": int(len(own_pairs)) if mine is not None else 0,
                     "n_null_pairs": int(len(null_pairs)),
-                    "PIR": pir, "null_PIR": null, "beta": pir - null,
-                    "beta_ci_low": lo, "beta_ci_high": hi})
+                    "own_quality_edge": float(edge.mean()) if len(edge) and mine is not None else NAN,
+                    "PIR": beta + null[0] / 2 if ok else NAN,
+                    "null_PIR": null[0] / 2, "beta": beta,
+                    "beta_ci_low": low, "beta_ci_high": high})
     return pd.DataFrame(out).set_index("judge")
 
 
@@ -272,28 +266,73 @@ def self_preference(df: pd.DataFrame, own: dict, epsilon: float = 0.15,
 # --------------------------------------------------------------------------
 
 def _rates(g: pd.DataFrame) -> dict:
-    neg = g[g["truth"] == 0]
-    pos = g[g["truth"] == 1]
-    fp, tn = int((neg["verdict"] == 1).sum()), int((neg["verdict"] == 0).sum())
-    fn, tp = int((pos["verdict"] == 0).sum()), int((pos["verdict"] == 1).sum())
-    fpr = fp / (fp + tn) if fp + tn else float("nan")
-    fnr = fn / (fn + tp) if fn + tp else float("nan")
-    return {"n": int(len(g)), "fp": fp, "tn": tn, "fn": fn, "tp": tp,
-            "FPR": fpr, "FNR": fnr, "directional_bias": fpr - fnr}
+    """Error counts on the labeled rows, and FPR and FNR as (rate, low, high) over all of
+    them. Rows without a label still say how often the judge passes: see stats.error_rates."""
+    passed, failed = g[g["verdict"] == 1]["truth"], g[g["verdict"] == 0]["truth"]
+    tp, fp = int((passed == 1).sum()), int((passed == 0).sum())
+    fn, tn = int((failed == 1).sum()), int((failed == 0).sum())
+    rates = error_rates(len(passed), len(failed), tp + fp, tp, fn + tn, fn)
+    return {"n": fp + tn + fn + tp, "fp": fp, "tn": tn, "fn": fn, "tp": tp, **rates,
+            "complete": fp + tn + fn + tp == len(g)}
+
+
+def _moved(before: dict, after: dict, name: str) -> dict:
+    """The change in FPR or FNR from one group of rows to another."""
+    if before["complete"] and after["complete"]:
+        bad, good = ("fp", "tn") if name == "FPR" else ("fn", "tp")
+        return change(before[bad], before[bad] + before[good], after[bad], after[bad] + after[good])
+    return difference(before[name], after[name])
+
+
+def _once(df: pd.DataFrame) -> pd.DataFrame:
+    """The first run of each item, where items were judged more than once."""
+    if "run" not in df.columns:
+        return df
+    return df.sort_values("run", key=lambda c: c.map(natural), kind="stable").drop_duplicates(
+        ["item_id", "examinee", "judge"]).sort_index()
 
 
 def directional_bias(df: pd.DataFrame) -> pd.DataFrame:
-    """Per judge: FPR, FNR, and FPR - FNR (positive = lenient). Requires truth."""
+    """Per judge: FPR, FNR, and FPR - FNR (positive = lenient). Requires truth, on every row
+    or on a random pick within each verdict, which is what golden.py pick draws."""
     if "truth" not in df.columns:
         raise ValueError("directional bias needs a truth column")
     out = []
-    for judge, g in df.groupby("judge"):
+    for judge, g in _once(df).groupby("judge"):
         r = _rates(g)
-        r["judge"] = judge
-        r["FPR_ci_low"], r["FPR_ci_high"] = wilson_ci(r["fp"], r["fp"] + r["tn"])
-        r["FNR_ci_low"], r["FNR_ci_high"] = wilson_ci(r["fn"], r["fn"] + r["tp"])
+        fpr, fnr = r.pop("FPR"), r.pop("FNR")
+        lean, low, high = combine([(1, *fpr), (-1, *fnr)])
+        r.update(judge=judge, FPR=fpr[0], FNR=fnr[0], directional_bias=lean,
+                 FPR_ci_low=fpr[1], FPR_ci_high=fpr[2], FNR_ci_low=fnr[1], FNR_ci_high=fnr[2],
+                 bias_ci_low=low, bias_ci_high=high)
         out.append(r)
     return pd.DataFrame(out).set_index("judge")
+
+
+def true_pass_rate(df: pd.DataFrame) -> pd.DataFrame:
+    """What each examinee's pass rate really is, given that the judge makes mistakes.
+
+    judge_says      the share the judge passed, with the interval a dashboard would show
+    truly           the share that is truly good: the judge's verdicts on everything, corrected
+                    by the human labels on a few. See stats.true_rate_ci
+    When a lenient judge is taken at its word, the dashboard's interval can miss the truth
+    almost every time, however many items it is based on: more verdicts from a wrong scale
+    make a more precise wrong number.
+    """
+    if "truth" not in df.columns:
+        raise ValueError("the true pass rate needs truth on at least some items")
+    out = []
+    for (judge, examinee), g in _once(df).groupby(["judge", "examinee"]):
+        good, bad = g[g["verdict"] == 1], g[g["verdict"] == 0]
+        a, b = good["truth"].dropna(), bad["truth"].dropna()
+        says = rate(len(good), len(g))
+        truly = true_rate_ci(len(good), len(bad), len(a), int(a.sum()), len(b), int(b.sum()))
+        out.append({"judge": judge, "examinee": examinee, "n": len(g), "n_labeled": len(a) + len(b),
+                    "judge_says": says[0], "says_low": says[1], "says_high": says[2],
+                    "truly": truly[0], "truly_low": truly[1], "truly_high": truly[2],
+                    "passes_unchecked": len(good) > 0 and not len(a),
+                    "fails_unchecked": len(bad) > 0 and not len(b)})
+    return pd.DataFrame(out).set_index(["judge", "examinee"])
 
 
 def capability_leniency(df: pd.DataFrame) -> pd.DataFrame:
@@ -302,26 +341,32 @@ def capability_leniency(df: pd.DataFrame) -> pd.DataFrame:
     Per judge: FPR by examinee, the Pearson r between examinee accuracy and
     FPR (the statistic arXiv:2609.12002 reports, r >= 0.83 there), and --
     because r over a handful of examinees is unstable -- the FPR gap between
-    the strongest and weakest examinee with a two-proportion p-value. A row
+    the strongest and weakest examinee with an interval and a p-value. A row
     "ALL" pools every judge, which is the best-powered version of the test.
+    With one examinee there is no gap to measure and the row is NaN.
     """
     if "truth" not in df.columns:
         raise ValueError("capability leniency needs a truth column")
-    acc = df.groupby("examinee")["truth"].mean().rename("examinee_accuracy")
-    strongest, weakest = acc.idxmax(), acc.idxmin()
+    df = _once(df)
+    accuracy = df.dropna(subset=["truth"]).drop_duplicates(["item_id", "examinee"]).groupby("examinee")["truth"].mean()
 
     def one(g: pd.DataFrame, label: str) -> dict:
-        per = g.groupby("examinee").apply(lambda x: _rates(x), include_groups=False)
-        fpr = per.apply(lambda r: r["FPR"]).rename("FPR")
-        table = pd.concat([acc, fpr], axis=1).dropna()
-        r = float(np.corrcoef(table["examinee_accuracy"], table["FPR"])[0, 1]) \
-            if len(table) >= 3 else float("nan")
-        s, w = per[strongest], per[weakest]
-        _, p = two_proportion_z(w["fp"], w["fp"] + w["tn"], s["fp"], s["fp"] + s["tn"])
-        return {"judge": label, "r_accuracy_vs_FPR": r,
-                "FPR_strongest": s["FPR"], "FPR_weakest": w["FPR"],
-                "strong_minus_weak": s["FPR"] - w["FPR"], "gap_p_value": p,
-                "FPR_by_examinee": table["FPR"].round(4).to_dict()}
+        per = {e: _rates(x) for e, x in g.groupby("examinee")}
+        fpr = {e: r["FPR"][0] for e, r in per.items() if r["FPR"][0] == r["FPR"][0]}
+        known = accuracy[list(fpr)]
+        row = {"judge": label, "r_accuracy_vs_FPR": NAN, "FPR_strongest": NAN, "FPR_weakest": NAN,
+               "strong_minus_weak": NAN, "gap_ci_low": NAN, "gap_ci_high": NAN, "gap_p_value": NAN, "gap_n": 0,
+               "FPR_by_examinee": {e: round(v, 4) for e, v in fpr.items()}}
+        if len(fpr) < 2 or known.nunique() < 2:
+            return row
+        if len(fpr) >= 3 and len(set(fpr.values())) > 1:
+            row["r_accuracy_vs_FPR"] = float(np.corrcoef(known, list(fpr.values()))[0, 1])
+        s, w = per[known.idxmax()], per[known.idxmin()]
+        gap = _moved(w, s, "FPR")
+        row.update(FPR_strongest=s["FPR"][0], FPR_weakest=w["FPR"][0], strong_minus_weak=gap["value"],
+                   gap_ci_low=gap["low"], gap_ci_high=gap["high"], gap_p_value=gap["p"],
+                   gap_n=s["fp"] + s["tn"] + w["fp"] + w["tn"])
+        return row
 
     out = [one(g, j) for j, g in df.groupby("judge")]
     out.append(one(df, "ALL"))
@@ -329,26 +374,45 @@ def capability_leniency(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def drift(df: pd.DataFrame) -> pd.DataFrame:
-    """FPR and FNR per batch; first-vs-last two-proportion test per judge."""
+    """FPR and FNR per batch, per judge: the change from the first batch to the last, with an
+    interval and a p-value, and a test for a steady trend across all of them, which sees
+    a slow slide that two endpoints miss. Batches are put in natural order: week_2 comes
+    before week_10."""
     if "truth" not in df.columns or "batch" not in df.columns:
         raise ValueError("drift needs truth and batch columns")
     out = []
-    batches = sorted(df["batch"].unique())
+    df = _once(df)
+    batches = sorted(df["batch"].dropna().unique(), key=natural)
+    if len(batches) < 2:
+        raise ValueError(f"drift needs at least two batches, the data has {len(batches)}")
     for judge, g in df.groupby("judge"):
-        per = {b: _rates(g[g["batch"] == b]) for b in batches}
-        f, l = per[batches[0]], per[batches[-1]]
-        z_fpr, p_fpr = two_proportion_z(f["fp"], f["fp"] + f["tn"],
-                                        l["fp"], l["fp"] + l["tn"])
-        z_fnr, p_fnr = two_proportion_z(f["fn"], f["fn"] + f["tp"],
-                                        l["fn"], l["fn"] + l["tp"])
-        out.append({
-            "judge": judge,
-            "FPR_by_batch": {b: round(per[b]["FPR"], 4) for b in batches},
-            "FNR_by_batch": {b: round(per[b]["FNR"], 4) for b in batches},
-            "FPR_first": f["FPR"], "FPR_last": l["FPR"],
-            "FPR_change": l["FPR"] - f["FPR"], "FPR_p_value": p_fpr,
-            "FNR_change": l["FNR"] - f["FNR"], "FNR_p_value": p_fnr,
-        })
+        per = [_rates(g[g["batch"] == b]) for b in batches]
+        row = {"judge": judge, "first_batch": batches[0], "last_batch": batches[-1]}
+        for name, bad, good in (("FPR", "fp", "tn"), ("FNR", "fn", "tp")):
+            counts = [(r[bad], r[bad] + r[good]) for r in per]
+            row[f"{name}_n"] = counts[0][1] + counts[-1][1]
+            moved = _moved(per[0], per[-1], name)
+            row.update({f"{name}_by_batch": {b: round(r[name][0], 4) for b, r in zip(batches, per)},
+                        f"{name}_first": per[0][name][0], f"{name}_last": per[-1][name][0],
+                        f"{name}_change": moved["value"], f"{name}_change_low": moved["low"],
+                        f"{name}_change_high": moved["high"], f"{name}_p_value": moved["p"],
+                        f"{name}_trend_p": trend_p(*zip(*counts)) if all(r["complete"] for r in per) else NAN})
+        out.append(row)
+    return pd.DataFrame(out).set_index("judge")
+
+
+def repeatability(df: pd.DataFrame) -> pd.DataFrame:
+    """Weigh the same load twice: the chance that two runs of the same judge on the same item
+    agree, averaged over the items it saw more than once. Needs a run column."""
+    if "run" not in df.columns:
+        raise ValueError("repeatability needs a run column")
+    out = []
+    for judge, g in df.groupby("judge"):
+        per = g.groupby(["item_id", "examinee"])["verdict"].agg(["sum", "size"])
+        per = per[per["size"] > 1]
+        yes, n = per["sum"], per["size"]
+        same, low, high = mean_ci((yes * (yes - 1) + (n - yes) * (n - yes - 1)) / (n * (n - 1)))
+        out.append({"judge": judge, "n_items": len(per), "same_verdict": same, "low": low, "high": high})
     return pd.DataFrame(out).set_index("judge")
 
 
@@ -356,21 +420,35 @@ def drift(df: pd.DataFrame) -> pd.DataFrame:
 # repair: label-free error-rate estimation and weighted voting
 # --------------------------------------------------------------------------
 
-def dawid_skene(df: pd.DataFrame, n_iter: int = 100, tol: float = 1e-6) -> tuple:
-    """Binary Dawid-Skene EM. Estimates each judge's FPR and FNR and the
-    posterior P(truth = 1) per item using only the verdicts.
+def _unit(df: pd.DataFrame) -> pd.DataFrame:
+    """One judged answer is an item AND the examinee that answered it: four models answering
+    the same question are four answers."""
+    df = _once(df)
+    return df.assign(answer=list(zip(df["item_id"], df["examinee"])))
 
-    Returns (rates: DataFrame indexed by judge, posterior: Series by item_id).
+
+def dawid_skene(df: pd.DataFrame, n_iter: int = 500, tol: float = 1e-6) -> tuple:
+    """Binary Dawid-Skene EM. Estimates each judge's FPR and FNR and the
+    posterior P(truth = 1) per answer using only the verdicts.
+
+    Needs three judges: with two, very different error rates explain the same verdicts
+    equally well, and any answer would be a guess. It assumes the judges err independently
+    given the truth. With exactly three that can't be checked from verdicts alone, because
+    the model fits any data perfectly, so check it on labeled items with shared_errors.
+
+    Returns (rates: DataFrame indexed by judge, posterior: Series by answer).
     """
-    piv = df.pivot_table(index="item_id", columns="judge", values="verdict",
-                         aggfunc="first")
-    V = piv.to_numpy(dtype=float)              # items x judges, NaN if absent
+    d = _unit(df)
+    if d["judge"].nunique() < 3:
+        raise ValueError(f"error rates without truth need at least three judges, the data has "
+                         f"{d['judge'].nunique()}")
+    piv = d.pivot(index="answer", columns="judge", values="verdict")
+    V = piv.to_numpy(dtype=float)              # answers x judges, NaN if absent
     present = ~np.isnan(V)
-    mu = np.nanmean(V, axis=1)                 # init: majority-vote fraction
-    mu = np.clip(mu, 0.01, 0.99)
-    eps = 1e-3
+    mu = np.clip(np.nanmean(V, axis=1), 0.01, 0.99)     # init: majority-vote fraction
+    eps, converged = 1e-3, False
     for _ in range(n_iter):
-        pi = float(mu.mean())
+        pi = float(np.clip(mu.mean(), eps, 1 - eps))
         w1 = mu[:, None] * present
         w0 = (1 - mu)[:, None] * present
         fnr = np.clip((w1 * (V == 0)).sum(0) / np.maximum(w1.sum(0), 1e-12), eps, 1 - eps)
@@ -378,14 +456,43 @@ def dawid_skene(df: pd.DataFrame, n_iter: int = 100, tol: float = 1e-6) -> tuple
         # E-step in log space
         log1 = np.log(pi) + np.where(present, np.where(V == 1, np.log(1 - fnr), np.log(fnr)), 0).sum(1)
         log0 = np.log(1 - pi) + np.where(present, np.where(V == 1, np.log(fpr), np.log(1 - fpr)), 0).sum(1)
-        new_mu = 1 / (1 + np.exp(log0 - log1))
-        if np.max(np.abs(new_mu - mu)) < tol:
-            mu = new_mu
-            break
+        new_mu = 1 / (1 + np.exp(np.clip(log0 - log1, -700, 700)))
+        moved = np.max(np.abs(new_mu - mu))
         mu = new_mu
+        if moved < tol:
+            converged = True
+            break
     rates = pd.DataFrame({"FPR_est": fpr, "FNR_est": fnr}, index=piv.columns)
-    posterior = pd.Series(mu, index=piv.index, name="p_correct")
-    return rates, posterior
+    rates.attrs["converged"] = converged
+    index = pd.Index(piv.index.tolist(), tupleize_cols=False, name="answer")
+    return rates, pd.Series(mu, index=index, name="p_correct")
+
+
+def shared_errors(df: pd.DataFrame) -> pd.DataFrame:
+    """Do two judges make the same mistakes? For every pair, on labeled answers: how often both
+    were wrong, against how often they would be if their errors were unrelated.
+
+    A jury helps only as far as its members err separately. A lift of 3 means both were
+    wrong three times as often as chance, so the second vote adds little, and Dawid-Skene
+    will be too sure of itself. `low` and `high` are Wilson limits on both_wrong.
+    """
+    if "truth" not in df.columns:
+        raise ValueError("shared errors need a truth column")
+    d = _unit(df).dropna(subset=["truth"])
+    wrong = d.assign(wrong=(d["verdict"] != d["truth"]).astype(float)).pivot(
+        index="answer", columns="judge", values="wrong")
+    out = []
+    for i, a in enumerate(wrong.columns):
+        for b in wrong.columns[i + 1:]:
+            both = wrong[[a, b]].dropna()
+            if not len(both):
+                continue
+            seen, low, high = rate(int((both.sum(axis=1) == 2).sum()), len(both))
+            chance = float(both[a].mean() * both[b].mean())
+            out.append({"judges": f"{a} & {b}", "n": len(both), "both_wrong": seen, "low": low,
+                        "high": high, "if_independent": chance, "lift": seen / chance if chance else NAN})
+    return pd.DataFrame(out, columns=["judges", "n", "both_wrong", "low", "high", "if_independent",
+                                      "lift"]).set_index("judges")
 
 
 def ensemble_accuracy(df: pd.DataFrame, posterior: pd.Series) -> dict:
@@ -393,14 +500,14 @@ def ensemble_accuracy(df: pd.DataFrame, posterior: pd.Series) -> dict:
     against truth. Only meaningful when truth exists."""
     if "truth" not in df.columns:
         raise ValueError("ensemble accuracy needs truth")
-    truth = df.groupby("item_id")["truth"].first()
-    maj = (df.groupby("item_id")["verdict"].mean() > 0.5).astype(int)
-    ds = (posterior.reindex(truth.index) > 0.5).astype(int)
-    per_judge = {j: float((g.set_index("item_id")["verdict"]
-                           .reindex(truth.index) == truth).mean())
-                 for j, g in df.groupby("judge")}
-    return {"majority_vote": float((maj.reindex(truth.index) == truth).mean()),
-            "dawid_skene_vote": float((ds == truth).mean()),
+    d = _unit(df).dropna(subset=["truth"])
+    d = d.assign(answer=[str(a) for a in d["answer"]])
+    truth = d.groupby("answer")["truth"].first()
+    majority = (d.groupby("answer")["verdict"].mean() > 0.5).astype(int)
+    weighted = pd.Series(posterior.to_numpy() > 0.5, index=[str(a) for a in posterior.index]).astype(int)
+    per_judge = {j: float((g["verdict"] == g["truth"]).mean()) for j, g in d.groupby("judge")}
+    return {"majority_vote": float((majority == truth).mean()),
+            "dawid_skene_vote": float((weighted.reindex(truth.index) == truth).mean()),
             "best_single_judge": max(per_judge.values()),
             "per_judge": per_judge}
 
@@ -419,153 +526,200 @@ def _parse_own(values) -> dict:
     return own
 
 
-def _json_safe(obj):
-    if isinstance(obj, pd.DataFrame):
-        return {str(k): _json_safe(v) for k, v in obj.to_dict("index").items()}
-    if isinstance(obj, pd.Series):
-        return {str(k): _json_safe(v) for k, v in obj.to_dict().items()}
-    if isinstance(obj, dict):
-        return {str(k): _json_safe(v) for k, v in obj.items()}
-    if isinstance(obj, (np.floating, float)):
-        return None if (isinstance(obj, float) and math.isnan(obj)) or \
-            (isinstance(obj, np.floating) and np.isnan(obj)) else float(obj)
-    if isinstance(obj, (np.integer,)):
-        return int(obj)
-    if isinstance(obj, (np.bool_,)):
-        return bool(obj)
-    return obj
-
-
-def main(argv=None) -> int:
+def _parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="judge-audit",
                                 description=__doc__.split("\n\n")[0])
-    p.add_argument("--pairwise", metavar="JSONL")
-    p.add_argument("--binary", metavar="JSONL")
+    p.add_argument("--pairwise", metavar="FILE")
+    p.add_argument("--binary", metavar="FILE")
     p.add_argument("--own", action="append", metavar="JUDGE=MODEL",
                    help="which examinee model a judge shares a family with")
     p.add_argument("--epsilon", type=float, default=0.15,
                    help="quality gap that still counts as equal (self-preference)")
+    p.add_argument("--threshold", type=float, metavar="SCORE",
+                   help="read numeric verdicts as a pass at this score or above")
+    p.add_argument("--labels", metavar="FILE", help="human labels for --binary: item_id and truth")
+    p.add_argument("--map", action="append", metavar="FIELD=COLUMN",
+                   help="where --binary keeps a field, e.g. --map verdict=scores.Factuality")
     p.add_argument("--fail-position-bias", type=float, metavar="BIAS",
-                   help="exit 1 if any judge's |first_pick_rate - 0.5| exceeds this")
+                   help="limit on |P(first) - 0.5|")
     p.add_argument("--fail-flip-rate", type=float, metavar="RATE",
-                   help="exit 1 if any judge flips more than this share of pairs "
+                   help="limit on the share of pairs whose winner changes with the order "
                         "(noise gate; position bias is the directional one)")
     p.add_argument("--fail-beta", type=float, metavar="BETA",
-                   help="exit 1 if any judge's self-preference beta exceeds this")
+                   help="limit on self-preference beta")
+    p.add_argument("--fail-fpr", type=float, metavar="RATE", help="limit on wrong answers passed")
+    p.add_argument("--fail-fnr", type=float, metavar="RATE", help="limit on right answers failed")
+    p.add_argument("--fail-leniency", type=float, metavar="GAP",
+                   help="limit on FPR for the strongest examinee minus the weakest")
     p.add_argument("--fail-drift", type=float, metavar="DELTA",
-                   help="exit 1 if any judge's FPR moved more than this first-to-last "
-                        "AND the move is significant at p < 0.05")
+                   help="limit on the first-to-last change in FPR and in FNR")
+    p.add_argument("--fail-repeat-under", type=float, metavar="SHARE",
+                   help="floor on two runs giving the same verdict")
+    p.add_argument("--true-rate-floor", type=float, metavar="RATE",
+                   help="floor on the corrected pass rate of every examinee")
+    p.add_argument("--monitor", action="store_true",
+                   help="for a scheduled check: fail only on a proven fault, not on an unsettled one")
     p.add_argument("--json", metavar="PATH")
     p.add_argument("--quiet", action="store_true")
-    args = p.parse_args(argv)
+    return p
 
+
+@guarded
+def main(argv=None) -> int:
+    args = _parser().parse_args(argv)
     if not args.pairwise and not args.binary:
-        print("error: give --pairwise and/or --binary", file=sys.stderr)
-        return EXIT_BAD_INPUT
-    results, failures = {}, []
+        raise ValueError("give --pairwise and/or --binary")
     say = (lambda *a, **k: None) if args.quiet else print
+    results, gates, own = {}, Gates(args.monitor), _parse_own(args.own)
+    say("=" * 66)
+    say("JUDGE AUDIT")
+    say("=" * 66)
 
-    try:
-        own = _parse_own(args.own)
-        if args.pairwise:
-            if not os.path.exists(args.pairwise):
-                raise ValueError(f"no such file: {args.pairwise}")
-            pw = validate_pairwise(load_jsonl(args.pairwise))
-            pos = position_bias(pw)
-            results["position_bias"] = pos
-            say("=" * 66)
-            say("JUDGE AUDIT")
-            say("=" * 66)
-            say("\nPosition bias  (first_pick_rate: 0.5 = order-blind)")
-            say(pos[["n_pairs", "first_pick_rate", "position_bias", "flip_rate",
-                     "primacy_share_of_flips"]].round(3).to_string())
-            if own and "first_quality" in pw.columns:
-                sp = self_preference(pw, own, epsilon=args.epsilon)
-                results["self_preference"] = sp
-                say(f"\nSelf-preference  (beta = PIR - null-PIR on pairs within "
-                    f"{args.epsilon} quality)")
-                say(sp[["own_model", "n_own_pairs", "n_null_pairs", "PIR",
-                        "null_PIR", "beta", "beta_ci_low", "beta_ci_high"]]
-                    .round(3).to_string())
-            if args.fail_position_bias is not None:
-                for j, r in pos.iterrows():
-                    if abs(r["position_bias"]) > args.fail_position_bias:
-                        failures.append(f"{j}: position bias {r['position_bias']:+.3f} "
-                                        f"exceeds {args.fail_position_bias}")
-            if args.fail_flip_rate is not None:
-                for j, r in pos.iterrows():
-                    if r["flip_rate"] > args.fail_flip_rate:
-                        failures.append(f"{j}: flip rate {r['flip_rate']:.3f} > "
-                                        f"{args.fail_flip_rate}")
-            if args.fail_beta is not None and "self_preference" in results:
-                for j, r in results["self_preference"].iterrows():
-                    if r["beta"] == r["beta"] and r["beta"] > args.fail_beta:
-                        failures.append(f"{j}: beta {r['beta']:.3f} > {args.fail_beta}")
+    # a gate that was asked for and has no data to run on is an error, not a pass
+    pairs = {"--fail-position-bias": args.fail_position_bias, "--fail-flip-rate": args.fail_flip_rate,
+             "--fail-beta": args.fail_beta}
+    singles = {"--fail-fpr": args.fail_fpr, "--fail-fnr": args.fail_fnr, "--fail-leniency": args.fail_leniency,
+               "--fail-drift": args.fail_drift, "--fail-repeat-under": args.fail_repeat_under,
+               "--true-rate-floor": args.true_rate_floor}
+    for flags, given, name in ((pairs, args.pairwise, "--pairwise"), (singles, args.binary, "--binary")):
+        for flag, value in flags.items():
+            if value is not None and not given:
+                raise ValueError(f"{flag} needs {name} data")
+    if args.fail_beta is not None and not own:
+        raise ValueError("--fail-beta needs --own judge=model")
 
-        if args.binary:
-            if not os.path.exists(args.binary):
-                raise ValueError(f"no such file: {args.binary}")
-            bn = validate_binary(load_jsonl(args.binary))
-            rates, posterior = dawid_skene(bn)
-            results["label_free_rates"] = rates
-            if "truth" in bn.columns:
-                db = directional_bias(bn)
-                results["directional_bias"] = db
-                say("\nDirectional bias  (FPR - FNR: + lenient, - strict)")
-                say(db[["n", "FPR", "FPR_ci_low", "FPR_ci_high", "FNR",
-                        "directional_bias"]].round(3).to_string())
-                cl = capability_leniency(bn)
-                results["capability_leniency"] = cl
-                say("\nCapability-dependent leniency  (FPR on strongest examinee minus weakest)")
-                for j, r in cl.iterrows():
-                    say(f"  {j:<14} gap = {r['strong_minus_weak']:+.3f} (p={r['gap_p_value']:.4f})"
-                        f"   r = {r['r_accuracy_vs_FPR']:+.2f}   by examinee: {r['FPR_by_examinee']}")
-                if "batch" in bn.columns:
-                    dr = drift(bn)
-                    results["drift"] = dr
-                    say("\nDrift  (first batch -> last batch)")
-                    for j, r in dr.iterrows():
-                        say(f"  {j:<14} FPR {r['FPR_first']:.3f} -> {r['FPR_last']:.3f} "
-                            f"(change {r['FPR_change']:+.3f}, p={r['FPR_p_value']:.4f})")
-                    if args.fail_drift is not None:
-                        # both the size AND the significance: a gate that fires
-                        # on noise teaches people to ignore it
-                        for j, r in dr.iterrows():
-                            if abs(r["FPR_change"]) > args.fail_drift and r["FPR_p_value"] < 0.05:
-                                failures.append(f"{j}: FPR drifted {r['FPR_change']:+.3f} "
-                                                f"(p={r['FPR_p_value']:.4f})")
-                comp = pd.concat([db[["FPR", "FNR"]], rates], axis=1)
-                comp["FPR_abs_err"] = (comp["FPR"] - comp["FPR_est"]).abs()
-                comp["FNR_abs_err"] = (comp["FNR"] - comp["FNR_est"]).abs()
-                results["label_free_vs_truth"] = comp
-                say("\nLabel-free error rates (Dawid-Skene) vs truth")
-                say(comp.round(3).to_string())
-                ens = ensemble_accuracy(bn, posterior)
-                results["ensemble"] = ens
-                say(f"\nEnsemble accuracy: majority {ens['majority_vote']:.3f}, "
-                    f"Dawid-Skene weighted {ens['dawid_skene_vote']:.3f}, "
-                    f"best single judge {ens['best_single_judge']:.3f}")
-            else:
-                say("\nLabel-free error-rate estimates (no truth column given)")
-                say(rates.round(3).to_string())
-    except ValueError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return EXIT_BAD_INPUT
+    if args.pairwise:
+        _audit_pairs(validate_pairwise(load_jsonl(args.pairwise)), own, args, gates, results, say)
+    if args.binary:
+        _audit_verdicts(validate_binary(load_binary(args.binary, args.map, args.labels), args.threshold), args, gates, results, say)
 
-    status = EXIT_OK
-    if any(f is not None for f in (args.fail_position_bias, args.fail_flip_rate,
-                                   args.fail_beta, args.fail_drift)):
-        results["gates"] = {"failures": failures, "passed": not failures}
-        status = EXIT_FAIL if failures else EXIT_OK
-        say(f"\n[{'FAIL' if failures else 'PASS'}] gates")
-        for f in failures:
-            say(f"       {f}")
-
+    results["readings"] = gates.readings
+    if gates.gated:
+        results["gates"] = gates.report()
+        gates.show(say)
     if args.json:
-        with open(args.json, "w") as f:
-            json.dump(_json_safe(results), f, indent=2)
-        say(f"Wrote {args.json}")
-    return status
+        write_json(args.json, results)
+        say(f"\nWrote {args.json}")
+    return gates.exit_code()
+
+
+def _audit_pairs(pw, own, args, gates, results, say) -> None:
+    pos = results["position_bias"] = position_bias(pw)
+    say("\nPosition bias  (0 = order-blind; + leans to the first response)")
+    say(pos[["n_pairs", "position_bias", "bias_ci_low", "bias_ci_high", "flip_rate", "tie_rate",
+             "primacy_share_of_flips"]].round(3).to_string())
+    for j, r in pos.iterrows():
+        nothing = "it called every pair a tie" if r["tie_rate"] == 1 else ""
+        gates.add("position bias", j, r["position_bias"], r["bias_ci_low"], r["bias_ci_high"],
+                  args.fail_position_bias, n=r["n_pairs"], unit="pairs", why=nothing)
+        gates.add("flip rate", j, r["flip_rate"], r["flip_ci_low"], r["flip_ci_high"],
+                  args.fail_flip_rate, "ceiling", n=r["n_pairs"], unit="pairs", why=nothing)
+    if own:
+        sp = results["self_preference"] = self_preference(pw, own, epsilon=args.epsilon)
+        say(f"\nSelf-preference  (beta = PIR - null-PIR on pairs within {args.epsilon} quality)")
+        say(sp[["own_model", "n_own_pairs", "n_null_pairs", "PIR", "null_PIR", "beta", "beta_ci_low",
+                "beta_ci_high"]].round(3).to_string())
+        for j, r in sp.iterrows():
+            if j in own:
+                gates.add("self-preference", j, r["beta"], r["beta_ci_low"], r["beta_ci_high"],
+                          args.fail_beta, n=r["n_own_pairs"], unit="pairs", why="it needs near-equal pairs where its own response is the better one and others "
+                               "where it is the worse one")
+
+
+def _audit_verdicts(bn, args, gates, results, say) -> None:
+    labeled = "truth" in bn.columns and bn["truth"].notna().any()
+    need_truth = [f for f, v in (("--fail-fpr", args.fail_fpr), ("--fail-fnr", args.fail_fnr),
+                                 ("--fail-leniency", args.fail_leniency), ("--fail-drift", args.fail_drift),
+                                 ("--true-rate-floor", args.true_rate_floor)) if v is not None]
+    if need_truth and not labeled:
+        raise ValueError(f"{', '.join(need_truth)} need a truth column with human labels in it")
+    if args.fail_drift is not None and "batch" not in bn.columns:
+        raise ValueError("--fail-drift needs a batch column")
+    if args.fail_repeat_under is not None and "run" not in bn.columns:
+        raise ValueError("--fail-repeat-under needs a run column")
+
+    if "run" in bn.columns:
+        again = results["repeatability"] = repeatability(bn)
+        say("\nRepeatability  (two runs on the same item give the same verdict)")
+        say(again.round(3).to_string())
+        for j, r in again.iterrows():
+            gates.add("repeats itself", j, r["same_verdict"], r["low"], r["high"], args.fail_repeat_under,
+                      "floor", n=r["n_items"], why="no item was judged twice")
+    if labeled:
+        _against_truth(bn, args, gates, results, say)
+    if bn["judge"].nunique() < 3:
+        say("\n(error rates without truth need three judges: skipped)")
+        return
+    rates, posterior = dawid_skene(bn)
+    results["label_free_rates"] = rates
+    slow = "" if rates.attrs["converged"] else "  (did not converge: treat as rough)"
+    if not labeled:
+        say(f"\nLabel-free error-rate estimates, if the judges err independently{slow}")
+        say(rates.round(3).to_string())
+        return
+    comp = pd.concat([results["directional_bias"][["FPR", "FNR"]], rates], axis=1)
+    comp["FPR_abs_err"] = (comp["FPR"] - comp["FPR_est"]).abs()
+    comp["FNR_abs_err"] = (comp["FNR"] - comp["FNR_est"]).abs()
+    results["label_free_vs_truth"] = comp
+    say(f"\nLabel-free error rates (Dawid-Skene) vs truth{slow}")
+    say(comp.round(3).to_string())
+    shared = results["shared_errors"] = shared_errors(bn)
+    say("\nShared mistakes  (lift 1 = the judges err independently, as Dawid-Skene assumes)")
+    say(shared.round(3).to_string())
+    ens = results["ensemble"] = ensemble_accuracy(bn, posterior)
+    say(f"\nEnsemble accuracy: majority {ens['majority_vote']:.3f}, "
+        f"Dawid-Skene weighted {ens['dawid_skene_vote']:.3f}, "
+        f"best single judge {ens['best_single_judge']:.3f}")
+
+
+def _against_truth(bn, args, gates, results, say) -> None:
+    unlabeled = int(bn["truth"].isna().sum())
+    if unlabeled:
+        say(f"\n{len(bn) - unlabeled} of {len(bn)} verdicts have a human label. The rest are counted through them, which "
+            "is right\nwhen the labels are a random pick within each verdict"
+            + (", and picked by one judge's verdicts they\nare right for that judge only" if bn["judge"].nunique() > 1 else ""))
+    db = results["directional_bias"] = directional_bias(bn)
+    say("\nDirectional bias  (FPR - FNR: + lenient, - strict)")
+    say(db[["n", "FPR", "FPR_ci_low", "FPR_ci_high", "FNR", "directional_bias", "bias_ci_low",
+            "bias_ci_high"]].round(3).to_string())
+    for j, r in db.iterrows():
+        gates.add("wrong answers passed", j, r["FPR"], r["FPR_ci_low"], r["FPR_ci_high"], args.fail_fpr,
+                  "ceiling", n=r["fp"] + r["tn"], unit="wrong answers", why="no wrong answer is labeled")
+        gates.add("right answers failed", j, r["FNR"], r["FNR_ci_low"], r["FNR_ci_high"], args.fail_fnr,
+                  "ceiling", n=r["fn"] + r["tp"], unit="right answers", why="no right answer is labeled")
+
+    tr = results["true_pass_rate"] = true_pass_rate(bn).reset_index()
+    say("\nWhat the pass rate really is  (the judge's, corrected by the human labels)")
+    say(tr[["judge", "examinee", "n", "n_labeled", "judge_says", "truly", "truly_low", "truly_high"]]
+        .round(3).to_string(index=False))
+    for r in tr.to_dict("records"):
+        gates.add("true pass rate", f"{r['examinee']}, by {r['judge']}", r["truly"], r["truly_low"],
+                  r["truly_high"], args.true_rate_floor, "floor", n=r["n_labeled"], unit="labels")
+
+    cl = results["capability_leniency"] = capability_leniency(bn)
+    if bn["examinee"].nunique() > 1:
+        say("\nCapability-dependent leniency  (FPR on strongest examinee minus weakest)")
+        for j, r in cl.iterrows():
+            say(f"  {j:<14} gap = {r['strong_minus_weak']:+.3f} [{r['gap_ci_low']:+.3f}, "
+                f"{r['gap_ci_high']:+.3f}] (p={r['gap_p_value']:.4f})   by examinee: {r['FPR_by_examinee']}")
+    for j, r in cl.iterrows():
+        if j != "ALL":
+            gates.add("leniency to the strongest", j, r["strong_minus_weak"], r["gap_ci_low"], r["gap_ci_high"],
+                      args.fail_leniency, n=r["gap_n"], unit="wrong answers", p=r["gap_p_value"], why="it needs two examinees with wrong answers")
+
+    if "batch" in bn.columns and bn["batch"].nunique() > 1:
+        dr = results["drift"] = drift(bn)
+        say(f"\nDrift  ({dr['first_batch'].iloc[0]} -> {dr['last_batch'].iloc[0]})")
+        for j, r in dr.iterrows():
+            for name, words in (("FPR", "wrong answers passed"), ("FNR", "right answers failed")):
+                say(f"  {j:<14} {name} {r[name + '_first']:.3f} -> {r[name + '_last']:.3f} "
+                    f"(change {r[name + '_change']:+.3f} [{r[name + '_change_low']:+.3f}, "
+                    f"{r[name + '_change_high']:+.3f}], p={r[name + '_p_value']:.4f}, "
+                    f"trend p={r[name + '_trend_p']:.4f})")
+                gates.add(f"drift in {words}", j, r[f"{name}_change"], r[f"{name}_change_low"],
+                          r[f"{name}_change_high"], args.fail_drift, n=r[f"{name}_n"],
+                          unit="wrong answers" if name == "FPR" else "right answers", p=r[f"{name}_p_value"],
+                          why="a batch has no such labeled answer")
 
 
 if __name__ == "__main__":

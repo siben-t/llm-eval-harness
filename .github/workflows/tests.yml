@@ -1,0 +1,60 @@
+name: tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python: ["3.10", "3.12", "3.14"]
+        include:
+          - os: windows-latest
+            python: "3.13"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install --quiet -r requirements.txt
+      - run: python -m pytest -q tests
+
+  statistics:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet pandas numpy scipy statsmodels scikit-learn
+      - shell: bash                       # with pipefail, so that a fault still fails the step
+        run: python validation/check.py | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The gate, run as a client would run it. judge_beta clears these limits and judge_alpha
+  # doesn't, so the same step must open on one and shut on the other.
+  gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          grep '"judge": "judge_beta"' data/judge_pairwise.jsonl > beta.jsonl
+          grep '"judge": "judge_alpha"' data/judge_pairwise.jsonl > alpha.jsonl
+      - uses: ./
+        with:
+          tool: judge_audit
+          args: --pairwise beta.jsonl --fail-position-bias 0.10 --json report.json
+      - id: shut
+        continue-on-error: true
+        uses: ./
+        with:
+          tool: judge_audit
+          args: --pairwise alpha.jsonl --fail-position-bias 0.10
+      - run: test "${{ steps.shut.outcome }}" = "failure"
+      - uses: ./
+        with:
+          tool: scorecard
+          args: report.json --title "judge_beta, bundled data" --out card.html

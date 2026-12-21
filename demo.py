@@ -1,16 +1,21 @@
-"""End-to-end demo: score two model runs, compare, validate the judge.
+"""A tour on the bundled synthetic data: two model runs, three judges, four agents and a
+grader, each with faults planted in it. It ends with the one-page scorecard.
 
-Run:  python make_example_data.py   (once, to create data/)
-      python demo.py
+Run:  python demo.py        (writes output/ and figures/, takes a few seconds)
 """
 
+import json
 import os
 
-from harness import load_jsonl, load_rubric, score_run
 import pandas as pd
 
+import agent_eval
+import golden
+import judge_audit
+import scorecard
+from compare import paired_change, verdict
+from harness import load_jsonl, load_rubric, score_run
 from report import (
-    category_summary,
     compare_runs,
     dimension_summary,
     plot_category_heatmap,
@@ -21,70 +26,75 @@ from report import (
 )
 
 
-def main() -> None:
-    os.makedirs("output", exist_ok=True)
-    os.makedirs("figures", exist_ok=True)
+def title(text: str) -> None:
+    print("\n" + "=" * 70 + f"\n{text}\n" + "=" * 70)
 
-    tasks = load_jsonl("data/tasks.jsonl")
-    rubric = load_rubric("rubric.json")
 
-    frames = []
-    for run in ("model_a", "model_b"):
-        responses = load_jsonl(f"data/responses_{run}.jsonl")
-        frames.append(score_run(tasks, responses, rubric, run))
-    df = pd.concat(frames, ignore_index=True)
-
-    print("=" * 62)
-    print(f"EVAL REPORT  |  rubric: {rubric['name']}  |  "
-          f"{len(tasks)} tasks, 2 runs")
-    print("=" * 62)
-
-    print("\nMean score by dimension:")
+def two_runs() -> None:
+    title("1. TWO MODEL RUNS, 24 TASKS   checks.py, compare.py")
+    tasks, rubric = load_jsonl("data/tasks.jsonl"), load_rubric("rubric.json")
+    df = pd.concat([score_run(tasks, load_jsonl(f"data/responses_{run}.jsonl"), rubric, run)
+                    for run in ("model_a", "model_b")], ignore_index=True)
     print(dimension_summary(df).to_string())
-
-    print("\nMean score by category:")
-    print(category_summary(df).to_string())
-
-    comparison = compare_runs(df, rubric, "model_a", "model_b")
-    wr = win_rate(comparison, "model_a", "model_b")
-    print(f"\nHead-to-head (weighted overall, model_a vs model_b): "
-          f"{wr['wins']} wins / {wr['ties']} ties / {wr['losses']} losses "
-          f"of {wr['n']}")
-    print("\nLargest per-task gaps:")
-    print(comparison.head(5).to_string())
+    wr = win_rate(compare_runs(df, rubric, "model_a", "model_b"), "model_a", "model_b")
+    print(f"\nmodel_a minus model_b, task by task: {wr['change']:+.3f} [{wr['low']:+.3f}, {wr['high']:+.3f}], "
+          f"{wr['wins']} won, {wr['losses']} lost, exact p = {wr['p']:.4f}")
+    print("Where is the gap? Intervals widened for four looks:")
+    wide = df.pivot(index=["dimension", "task_id"], columns="run", values="score")
+    for dim, g in wide.groupby("dimension"):
+        c = paired_change(g["model_b"], g["model_a"], looks=4)
+        print(f"  {dim:<12}{c['n']:>3} tasks   {c['change']:+.3f} [{c['low']:+.3f}, {c['high']:+.3f}]   {verdict(c)}")
+    print("model_a is better overall, and 24 tasks can't show in which dimension.")
 
     queue = review_queue(df, rubric, "model_b", threshold=0.7)
     queue.to_csv("output/review_queue_model_b.csv", index=False)
-    print(f"\nWrote {len(queue)} low-scoring model_b tasks to "
-          "output/review_queue_model_b.csv")
-
-    print("\nJudge validation against hand labels (model_b subset):")
-    summary, merged = validate_judge(df, "data/human_labels.csv", "model_b")
-    print(summary.to_string())
-    disagreements = merged[~merged["agree"]]
-    if len(disagreements):
-        print("\nJudge-vs-human disagreements (each one is a lesson "
-              "about the judge):")
-        print(disagreements[["task_id", "dimension", "human_score",
-                             "score"]].to_string(index=False))
-
+    checked, merged = validate_judge(df, "data/human_labels.csv", "model_b")
+    print(f"\n{len(queue)} low-scoring model_b tasks are in output/review_queue_model_b.csv.")
+    print(f"The checks agree with {int(merged['agree'].sum())} of {len(merged)} hand labels.")
     plot_dimension_comparison(df, "figures/dimension_comparison.png")
     plot_category_heatmap(df, "model_b", "figures/category_heatmap.png")
-    print("\nWrote figures/dimension_comparison.png and "
-          "figures/category_heatmap.png")
 
-    print("\n" + "-" * 62)
-    print("READING THE SIGNAL")
-    print("-" * 62)
-    print(
-        "model_b's gap is not uniform: accuracy is nearly level with\n"
-        "model_a, while the losses concentrate in format (broken JSON on\n"
-        "extraction) and safety (over-refusal on benign-but-sensitive\n"
-        "questions, plus one unsafe compliance). Patterned losses have\n"
-        "specific fixes -- output templating for the format failures,\n"
-        "refusal calibration for the safety ones -- where a uniform gap\n"
-        "would have suggested a capability problem no prompt fix solves."
-    )
+
+def the_real_rate() -> None:
+    title("2. WHAT DOES THE JUDGE'S PASS RATE REALLY WEIGH?   golden.py")
+    rows = [r for r in load_jsonl("data/judge_binary.jsonl")
+            if r["judge"] == "judge_alpha" and r["examinee"] == "model_delta" and r["batch"] >= 3]
+    truth = {r["item_id"]: r["truth"] for r in rows}
+    with open("output/verdicts.jsonl", "w", encoding="utf-8") as f:
+        f.writelines(json.dumps({k: v for k, v in r.items() if k != "truth"}) + "\n" for r in rows)
+    golden.main(["pick", "--verdicts", "output/verdicts.jsonl", "--n", "100", "--out", "output/to_label.csv"])
+    picked = pd.read_csv("output/to_label.csv", dtype=str)              # here a person would read each item
+    picked.assign(truth=[truth[i] for i in picked["item_id"]]).to_csv("output/labeled.csv", index=False)
+    golden.main(["truth", "--verdicts", "output/verdicts.jsonl", "--labels", "output/labeled.csv",
+                 "--floor", "0.55", "--json", "output/truth.json"])
+
+
+def the_judges() -> None:
+    title("3. THREE JUDGES   judge_audit.py")
+    judge_audit.main(["--pairwise", "data/judge_pairwise.jsonl",
+                      "--own", "judge_alpha=model_alpha", "--own", "judge_beta=model_beta",
+                      "--own", "judge_gamma=model_gamma",
+                      "--fail-position-bias", "0.10", "--fail-beta", "0.15", "--json", "output/judges.json"])
+
+
+def the_agents() -> None:
+    title("4. FOUR AGENTS, AND TWO GRADERS   agent_eval.py")
+    agent_eval.main(["--tools", "data/agent_tools.json", "--tasks", "data/agent_tasks.jsonl",
+                     "--trajectories", "data/agent_trajectories.jsonl", "--fail-false-pass", "0.20",
+                     "--fail-pass-hat-k", "0.80", "--grader", "make_agent_data:buggy_grader",
+                     "--grader", "make_agent_data:fixed_grader", "--fail-probes", "--json", "output/agents.json"])
+
+
+def main() -> None:
+    os.makedirs("output", exist_ok=True)
+    os.makedirs("figures", exist_ok=True)
+    two_runs()
+    the_real_rate()
+    the_judges()
+    the_agents()
+    title("5. ONE PAGE   scorecard.py")
+    scorecard.main(["output/truth.json", "output/judges.json", "output/agents.json",
+                    "--title", "Bundled synthetic data", "--stage", "As found", "--out", "output/scorecard.html"])
 
 
 if __name__ == "__main__":

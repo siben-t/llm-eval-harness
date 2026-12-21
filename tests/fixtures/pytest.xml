@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="1" failures="1" skipped="2" tests="7" time="0.026" timestamp="2026-12-21T23:13:01.199844+00:00" hostname="vm"><testcase classname="test_evals" name="test_answer[capital]" time="0.001" /><testcase classname="test_evals" name="test_answer[sum]" time="0.001"><failure message="AssertionError: assert '4' in ('Paris', 'ok')">name = 'sum'
+
+    @pytest.mark.parametrize("name", CASES)
+&gt;   def test_answer(name): assert CASES[name] in ("Paris", "ok")
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   AssertionError: assert '4' in ('Paris', 'ok')
+
+test_evals.py:4: AssertionError</failure></testcase><testcase classname="test_evals" name="test_answer[unicode \xe9]" time="0.000" /><testcase classname="test_evals.TestTone" name="test_polite" time="0.000" /><testcase classname="test_evals.TestTone" name="test_judge" time="0.000"><skipped type="pytest.skip" message="no judge key">test_evals.py:7: no judge key</skipped></testcase><testcase classname="test_evals.TestTone" name="test_known_gap" time="0.000"><skipped type="pytest.xfail" message="" /></testcase><testcase classname="test_evals" name="test_needs_fixture" time="0.000"><error message="failed on setup with &quot;RuntimeError: no network&quot;">@pytest.fixture
+&gt;   def broken(): raise RuntimeError("no network")
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   RuntimeError: no network
+
+test_evals.py:12: RuntimeError</error></testcase></testsuite></testsuites>

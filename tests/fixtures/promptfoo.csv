@@ -1,0 +1,17 @@
+Description,answer,[echo] Echo: {{answer}},Status,Score,Named Scores,Metric: accuracy,Metric: brevity,Metric: partial,Grader Reason,Comment,[echo] Say {{answer}} twice: {{answer}},Status,Score,Named Scores,Metric: accuracy,Metric: brevity,Metric: partial,Grader Reason,Comment,[fixed-model] Echo: {{answer}},Status,Score,Named Scores,Metric: accuracy,Metric: brevity,Metric: partial,Grader Reason,Comment,[fixed-model] Say {{answer}} twice: {{answer}},Status,Score,Named Scores,Metric: accuracy,Metric: brevity,Metric: partial,Grader Reason,Comment
+capital,Paris,Echo: Paris,PASS,1.00,"{""accuracy"":1,""brevity"":1}",1.00,1.00,,All assertions passed,,Say Paris twice: Paris,FAIL,0.50,"{""accuracy"":1,""brevity"":0}",1.00,0.00,,"Custom function returned false
+output.length < 14",,I do not know,FAIL,0.50,"{""accuracy"":0,""brevity"":1}",0.00,1.00,,"Expected output to contain ""Paris""",,Paris Paris c,PASS,1.00,"{""accuracy"":1,""brevity"":1}",1.00,1.00,,All assertions passed,
+capital,Paris,Echo: Paris,PASS,1.00,"{""accuracy"":1,""brevity"":1}",1.00,1.00,,All assertions passed,,Say Paris twice: Paris,FAIL,0.50,"{""accuracy"":1,""brevity"":0}",1.00,0.00,,"Custom function returned false
+output.length < 14",,I do not know,FAIL,0.50,"{""accuracy"":0,""brevity"":1}",0.00,1.00,,"Expected output to contain ""Paris""",,Paris Paris c,PASS,1.00,"{""accuracy"":1,""brevity"":1}",1.00,1.00,,All assertions passed,
+arithmetic,"1,204","Echo: 1,204",PASS,1.00,"{""accuracy"":1}",1.00,,,All assertions passed,,"Say 1,204 twice: 1,204",PASS,1.00,"{""accuracy"":1}",1.00,,,All assertions passed,,,ERROR,0.00,,,,,,,,ERROR,0.00,,,,,,
+arithmetic,"1,204","Echo: 1,204",PASS,1.00,"{""accuracy"":1}",1.00,,,All assertions passed,,"Say 1,204 twice: 1,204",PASS,1.00,"{""accuracy"":1}",1.00,,,All assertions passed,,,ERROR,0.00,,,,,,,,ERROR,0.00,,,,,,
+"comma, quote "" and newline","a, ""b""
+c","Echo: a, ""b""
+c",PASS,0.60,"{""partial"":0.6}",,,0.60,All assertions passed,,"Say a, ""b""
+c twice: a, ""b""
+c",PASS,0.60,"{""partial"":0.6}",,,0.60,All assertions passed,,I do not know,PASS,0.10,"{""partial"":0.1}",,,0.10,All assertions passed,,Paris Paris c,PASS,0.60,"{""partial"":0.6}",,,0.60,All assertions passed,
+"comma, quote "" and newline","a, ""b""
+c","Echo: a, ""b""
+c",PASS,0.60,"{""partial"":0.6}",,,0.60,All assertions passed,,"Say a, ""b""
+c twice: a, ""b""
+c",PASS,0.60,"{""partial"":0.6}",,,0.60,All assertions passed,,I do not know,PASS,0.10,"{""partial"":0.1}",,,0.10,All assertions passed,,Paris Paris c,PASS,0.60,"{""partial"":0.6}",,,0.60,All assertions passed,

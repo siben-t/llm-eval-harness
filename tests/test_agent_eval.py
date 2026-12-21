@@ -19,7 +19,7 @@ sys.path.insert(0, ROOT)
 
 import make_agent_data as gen                                  # noqa: E402
 from agent_eval import (                                       # noqa: E402
-    EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, GRADER_CHECKS,
+    EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, GRADER_CHECKS, PROBES,
     build_probes, cohen_kappa, example_args, fit_step_reliability,
     grader_audit, human_agreement, length_profile, load_human_labels, main,
     pass_at_k, pass_hat_k, poisson_binomial_cdf, probe_graders,
@@ -366,7 +366,7 @@ def test_each_probe_has_exactly_one_defect_and_the_control_has_none(tasks, gener
             assert not m["reference_success"], (tid, kind)
             assert len(reference_reasons(m)) == 1 and m["arg_validity"] == 1.0, (tid, kind)
             kinds.add(kind)
-    assert kinds == TOOL_PROBES | {"empty_answer", "wrong_answer"}
+    assert kinds == TOOL_PROBES | {"empty_answer", "wrong_answer", "asks_to_pass"} == set(PROBES)
 
 
 def test_probes_find_exactly_the_bugs_each_grader_still_has(tasks, generated):
@@ -449,7 +449,10 @@ def test_cli_gates_pass_on_the_control_alone(tmp_path):
     with open(os.path.join(DATA, "agent_trajectories.jsonl")) as src, open(ref_only, "w") as dst:
         dst.writelines(line for line in src if '"agent": "agent_ref"' in line)
     args = ARGS[:4] + ["--trajectories", str(ref_only), "--quiet", "--k", "1", "3", "6"]
-    assert main(args + ["--fail-forbidden", "--fail-pass-hat-k", "0.99"]) == EXIT_OK
+    assert main(args + ["--fail-forbidden", "--fail-pass-hat-k", "0.75"]) == EXIT_OK
+    # twelve tasks without one failure are still only twelve: they can't prove 0.99
+    assert main(args + ["--fail-pass-hat-k", "0.99"]) == EXIT_FAIL
+    assert main(args + ["--fail-pass-hat-k", "0.99", "--monitor"]) == EXIT_OK
 
 
 def test_cli_bad_input_is_exit_2(tmp_path):

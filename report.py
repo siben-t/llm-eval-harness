@@ -11,12 +11,10 @@ The three questions an eval report must answer, in order:
 
 import numpy as np
 import pandas as pd
-import matplotlib
 
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-
+from common import load_rows
 from harness import overall_scores
+from stats import NAN, mean_ci
 
 
 def dimension_summary(df: pd.DataFrame) -> pd.DataFrame:
@@ -33,20 +31,22 @@ def category_summary(df: pd.DataFrame) -> pd.DataFrame:
 
 def compare_runs(df: pd.DataFrame, rubric: dict,
                  run_a: str, run_b: str) -> pd.DataFrame:
-    """Per-task overall scores side by side, plus win/tie/loss."""
+    """Per-task overall scores side by side, largest win for run_a first. Round for display
+    only: rounding first turns a small win into a tie."""
     a = overall_scores(df[df["run"] == run_a], rubric).rename(run_a)
     b = overall_scores(df[df["run"] == run_b], rubric).rename(run_b)
     out = pd.concat([a, b], axis=1)
-    out["delta"] = (out[run_a] - out[run_b]).round(3)
+    out["delta"] = out[run_a] - out[run_b]
     return out.sort_values("delta", ascending=False)
 
 
 def win_rate(comparison: pd.DataFrame, run_a: str, run_b: str) -> dict:
-    wins = int((comparison["delta"] > 1e-9).sum())
-    losses = int((comparison["delta"] < -1e-9).sum())
-    ties = len(comparison) - wins - losses
-    return {"wins": wins, "ties": ties, "losses": losses,
-            "n": len(comparison)}
+    """Wins, ties and losses for run_a, with the mean difference, its 95% interval and an
+    exact p-value: see compare.py."""
+    from compare import paired_change
+    c = paired_change(comparison[run_b], comparison[run_a])
+    return {"wins": c["wins"], "ties": c["ties"], "losses": c["losses"], "n": c["n"],
+            "change": c["change"], "low": c["low"], "high": c["high"], "p": c["p"]}
 
 
 def review_queue(df: pd.DataFrame, rubric: dict, run: str,
@@ -57,33 +57,65 @@ def review_queue(df: pd.DataFrame, rubric: dict, run: str,
     return low.rename("overall_score").reset_index()
 
 
-def validate_judge(df: pd.DataFrame, human_path: str, run: str) -> pd.DataFrame:
-    """Agreement between the programmatic judge and hand labels on an
-    audited subset. Reports, per dimension: n audited, mean absolute
-    difference, and agreement rate within 0.25."""
-    human = pd.read_csv(human_path)
+def validate_judge(df: pd.DataFrame, human_path: str, run: str) -> tuple:
+    """Agreement between the programmatic judge and hand labels on an audited subset: per
+    dimension, how many were checked, the mean absolute difference, and the share within
+    0.25 with a 95% interval. Returns (summary, every checked row).
+
+    A label that matches nothing in the run is an error. Dropped quietly, a file of labels
+    for the wrong run would report no disagreements at all.
+    """
+    human = pd.DataFrame(load_rows(human_path))
+    need = ["task_id", "dimension", "human_score"]
+    missing = [c for c in need if c not in human.columns]
+    if missing:
+        raise ValueError(f"{human_path}: missing columns {missing}; it has {list(human.columns)}")
+    if human[need].isna().any().any():
+        raise ValueError(f"{human_path}: {int(human[need].isna().any(axis=1).sum())} row(s) have a blank cell")
+    human["human_score"] = pd.to_numeric(human["human_score"])
+    human["task_id"] = human["task_id"].astype(str)
+    if human.duplicated(["task_id", "dimension"]).any():
+        raise ValueError(f"{human_path}: some task and dimension is labeled more than once")
     judge = df[df["run"] == run][["task_id", "dimension", "score"]]
-    merged = human.merge(judge, on=["task_id", "dimension"],
-                         suffixes=("_human", "_judge"))
+    judge = judge.assign(task_id=judge["task_id"].astype(str))
+    merged = human.merge(judge, on=["task_id", "dimension"], how="left")
+    strays = merged[merged["score"].isna()]
+    if len(strays):
+        first = strays.iloc[0]
+        raise ValueError(f"{human_path}: {len(strays)} label(s) match nothing scored in {run}, e.g. "
+                         f"{first['task_id']} / {first['dimension']}")
     merged["abs_diff"] = (merged["human_score"] - merged["score"]).abs()
     merged["agree"] = merged["abs_diff"] <= 0.25
-    summary = (merged.groupby("dimension")
-                     .agg(n=("agree", "size"),
-                          mean_abs_diff=("abs_diff", "mean"),
-                          agreement=("agree", "mean"))
-                     .round(3))
-    return summary, merged
+    rows = {}
+    for dim, g in merged.groupby("dimension"):
+        share, low, high = mean_ci(g["agree"].astype(float))
+        rows[dim] = {"n": len(g), "mean_abs_diff": g["abs_diff"].mean(), "agreement": share,
+                     "agreement_low": low, "agreement_high": high}
+    return pd.DataFrame(rows).T.astype({"n": int}).rename_axis("dimension").round(3), merged
+
+
+def run_interval(df: pd.DataFrame, rubric: dict, run: str) -> tuple:
+    """(mean weighted score, low, high, tasks) for one run, with the task as the unit."""
+    scores = overall_scores(df[df["run"] == run], rubric)
+    return (*mean_ci(scores), len(scores)) if len(scores) else (NAN, NAN, NAN, 0)
+
+
+def _figure(**size):
+    """matplotlib is only loaded when a figure is asked for, so a gate in CI doesn't need it."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    return plt, *plt.subplots(**size)
 
 
 def plot_dimension_comparison(df: pd.DataFrame, path: str) -> None:
-    summary = dimension_summary(df)
-    ax = summary.plot.bar(figsize=(7, 4), rot=0)
+    plt, fig, ax = _figure(figsize=(7, 4))
+    dimension_summary(df).plot.bar(ax=ax, rot=0)
     ax.set_ylim(0, 1.05)
     ax.set_ylabel("mean score")
     ax.set_title("Mean score by dimension")
     ax.legend(title="run")
     ax.grid(axis="y", alpha=0.3)
-    fig = ax.get_figure()
     fig.tight_layout()
     fig.savefig(path, dpi=150)
     plt.close(fig)
@@ -93,7 +125,7 @@ def plot_category_heatmap(df: pd.DataFrame, run: str, path: str) -> None:
     pivot = (df[df["run"] == run]
              .groupby(["category", "dimension"])["score"].mean()
              .unstack("dimension"))
-    fig, ax = plt.subplots(figsize=(7, 4))
+    plt, fig, ax = _figure(figsize=(7, 4))
     im = ax.imshow(pivot.values, vmin=0, vmax=1, cmap="RdYlGn", aspect="auto")
     ax.set_xticks(range(pivot.shape[1]))
     ax.set_xticklabels(pivot.columns)

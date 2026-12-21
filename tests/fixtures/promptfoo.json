@@ -1,0 +1,2250 @@
+{
+ "evalId": "eval-PYE-2026-12-21T23:12:54",
+ "results": {
+  "version": 3,
+  "timestamp": "2026-12-21T23:12:54.058Z",
+  "prompts": [
+   {
+    "id": "36278a23481fb7368216a6f59f42f03288a85a77441a9d03e27d3e705214df35",
+    "raw": "Echo: {{answer}}",
+    "label": "Echo: {{answer}}",
+    "provider": "echo",
+    "metrics": {
+     "score": 5.199999999999999,
+     "testPassCount": 6,
+     "testFailCount": 0,
+     "testErrorCount": 0,
+     "testCacheHitCount": 0,
+     "assertPassCount": 8,
+     "assertFailCount": 0,
+     "totalLatencyMs": 25,
+     "namedScores": {
+      "accuracy": 4,
+      "brevity": 2,
+      "partial": 1.2
+     },
+     "namedScoresCount": {
+      "accuracy": 4,
+      "brevity": 2,
+      "partial": 2
+     },
+     "namedScoreWeights": {
+      "accuracy": 4,
+      "brevity": 2,
+      "partial": 2
+     }
+    }
+   },
+   {
+    "id": "4171cd9f8bab805d6caec30a9598e2095cf549af28ad4f3ffdf3080aa8404076",
+    "raw": "Say {{answer}} twice: {{answer}}",
+    "label": "Say {{answer}} twice: {{answer}}",
+    "provider": "echo",
+    "metrics": {
+     "score": 4.2,
+     "testPassCount": 4,
+     "testFailCount": 2,
+     "testErrorCount": 0,
+     "testCacheHitCount": 0,
+     "assertPassCount": 6,
+     "assertFailCount": 2,
+     "totalLatencyMs": 21,
+     "namedScores": {
+      "accuracy": 4,
+      "brevity": 0,
+      "partial": 1.2
+     },
+     "namedScoresCount": {
+      "accuracy": 4,
+      "brevity": 2,
+      "partial": 2
+     },
+     "namedScoreWeights": {
+      "accuracy": 4,
+      "brevity": 2,
+      "partial": 2
+     }
+    }
+   },
+   {
+    "id": "36278a23481fb7368216a6f59f42f03288a85a77441a9d03e27d3e705214df35",
+    "raw": "Echo: {{answer}}",
+    "label": "Echo: {{answer}}",
+    "provider": "fixed-model",
+    "metrics": {
+     "score": 1.2000000000000002,
+     "testPassCount": 2,
+     "testFailCount": 2,
+     "testErrorCount": 2,
+     "testCacheHitCount": 0,
+     "assertPassCount": 4,
+     "assertFailCount": 2,
+     "totalLatencyMs": 20,
+     "namedScores": {
+      "accuracy": 0,
+      "brevity": 2,
+      "partial": 0.2
+     },
+     "namedScoresCount": {
+      "accuracy": 2,
+      "brevity": 2,
+      "partial": 2
+     },
+     "namedScoreWeights": {
+      "accuracy": 2,
+      "brevity": 2,
+      "partial": 2
+     }
+    }
+   },
+   {
+    "id": "4171cd9f8bab805d6caec30a9598e2095cf549af28ad4f3ffdf3080aa8404076",
+    "raw": "Say {{answer}} twice: {{answer}}",
+    "label": "Say {{answer}} twice: {{answer}}",
+    "provider": "fixed-model",
+    "metrics": {
+     "score": 3.2,
+     "testPassCount": 4,
+     "testFailCount": 0,
+     "testErrorCount": 2,
+     "testCacheHitCount": 0,
+     "assertPassCount": 6,
+     "assertFailCount": 0,
+     "totalLatencyMs": 16,
+     "namedScores": {
+      "accuracy": 2,
+      "brevity": 2,
+      "partial": 1.2
+     },
+     "namedScoresCount": {
+      "accuracy": 2,
+      "brevity": 2,
+      "partial": 2
+     },
+     "namedScoreWeights": {
+      "accuracy": 2,
+      "brevity": 2,
+      "partial": 2
+     }
+    }
+   }
+  ],
+  "results": [
+   {
+    "error": "Expected output to contain \"Paris\"",
+    "gradingResult": {
+     "pass": false,
+     "score": 0.5,
+     "reason": "Expected output to contain \"Paris\"",
+     "namedScores": {
+      "accuracy": 0,
+      "brevity": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": false,
+       "score": 0,
+       "reason": "Expected output to contain \"Paris\"",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "cf237213-3d3a-4d11-930c-9b6fdfe0ed77",
+    "namedScores": {
+     "accuracy": 0,
+     "brevity": 1
+    },
+    "prompt": {
+     "raw": "Echo: Paris",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 2,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "I do not know"
+    },
+    "score": 0.5,
+    "success": false,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 0,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 1
+   },
+   {
+    "error": "Custom function returned false\noutput.length < 14",
+    "gradingResult": {
+     "pass": false,
+     "score": 0.5,
+     "reason": "Custom function returned false\noutput.length < 14",
+     "namedScores": {
+      "accuracy": 1,
+      "brevity": 0
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": false,
+       "score": 0,
+       "reason": "Custom function returned false\noutput.length < 14",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "b6e1ee0a-b346-4ddb-9628-bbcd343f13b3",
+    "namedScores": {
+     "accuracy": 1,
+     "brevity": 0
+    },
+    "prompt": {
+     "raw": "Say Paris twice: Paris",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 1,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Say Paris twice: Paris",
+     "raw": "Say Paris twice: Paris",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 0.5,
+    "success": false,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 0,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 1
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "6e5d4c42-b908-4155-a758-d707e08523bc",
+    "namedScores": {
+     "accuracy": 1,
+     "brevity": 1
+    },
+    "prompt": {
+     "raw": "Say Paris twice: Paris",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 3,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "Paris Paris c"
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 0,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "7f13344b-7eb9-4552-908a-795a32333333",
+    "namedScores": {
+     "accuracy": 1,
+     "brevity": 1
+    },
+    "prompt": {
+     "raw": "Echo: Paris",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 0,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Echo: Paris",
+     "raw": "Echo: Paris",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 0,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 0
+   },
+   {
+    "error": "Expected output to contain \"Paris\"",
+    "gradingResult": {
+     "pass": false,
+     "score": 0.5,
+     "reason": "Expected output to contain \"Paris\"",
+     "namedScores": {
+      "accuracy": 0,
+      "brevity": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": false,
+       "score": 0,
+       "reason": "Expected output to contain \"Paris\"",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "10c624fb-78bc-46c3-b133-02c39e8fed51",
+    "namedScores": {
+     "accuracy": 0,
+     "brevity": 1
+    },
+    "prompt": {
+     "raw": "Echo: Paris",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 2,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "I do not know"
+    },
+    "score": 0.5,
+    "success": false,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 1,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 1
+   },
+   {
+    "error": "Custom function returned false\noutput.length < 14",
+    "gradingResult": {
+     "pass": false,
+     "score": 0.5,
+     "reason": "Custom function returned false\noutput.length < 14",
+     "namedScores": {
+      "accuracy": 1,
+      "brevity": 0
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": false,
+       "score": 0,
+       "reason": "Custom function returned false\noutput.length < 14",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "480f2e7a-6614-4285-a47e-8171c19e5612",
+    "namedScores": {
+     "accuracy": 1,
+     "brevity": 0
+    },
+    "prompt": {
+     "raw": "Say Paris twice: Paris",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 1,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Say Paris twice: Paris",
+     "raw": "Say Paris twice: Paris",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 0.5,
+    "success": false,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 1,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 1
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "57a0af50-839a-4359-8c7c-4bf235d8db83",
+    "namedScores": {
+     "accuracy": 1,
+     "brevity": 1
+    },
+    "prompt": {
+     "raw": "Say Paris twice: Paris",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 3,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "Paris Paris c"
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 1,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1,
+      "brevity": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "Paris",
+        "metric": "accuracy"
+       }
+      },
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.length < 14",
+        "metric": "brevity"
+       }
+      }
+     ]
+    },
+    "id": "65ac5e78-a3ab-47f9-9993-479c6aaaedb7",
+    "namedScores": {
+     "accuracy": 1,
+     "brevity": 1
+    },
+    "prompt": {
+     "raw": "Echo: Paris",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 0,
+    "repeatGroupId": "test-0-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Echo: Paris",
+     "raw": "Echo: Paris",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "capital",
+     "vars": {
+      "answer": "Paris"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "geography"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "Paris",
+       "metric": "accuracy"
+      },
+      {
+       "type": "javascript",
+       "value": "output.length < 14",
+       "metric": "brevity"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 1,
+    "vars": {
+     "answer": "Paris"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "geography"
+    },
+    "failureReason": 0
+   },
+   {
+    "error": "timeout",
+    "gradingResult": null,
+    "id": "6face059-2e7f-438b-9838-b8ef84d9c5b0",
+    "namedScores": {},
+    "prompt": {
+     "raw": "Echo: 1,204",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 2,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "error": "timeout"
+    },
+    "score": 0,
+    "success": false,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 2,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 2
+   },
+   {
+    "error": "timeout",
+    "gradingResult": null,
+    "id": "58fbbf83-0eb9-4dc1-90b8-29907d2e21e8",
+    "namedScores": {},
+    "prompt": {
+     "raw": "Say 1,204 twice: 1,204",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 3,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "error": "timeout"
+    },
+    "score": 0,
+    "success": false,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 2,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 2
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "1,204",
+        "metric": "accuracy"
+       }
+      }
+     ]
+    },
+    "id": "01147a23-f832-40ea-b5a2-2ac7b1e59bc2",
+    "namedScores": {
+     "accuracy": 1
+    },
+    "prompt": {
+     "raw": "Echo: 1,204",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 0,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Echo: 1,204",
+     "raw": "Echo: 1,204",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 2,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "1,204",
+        "metric": "accuracy"
+       }
+      }
+     ]
+    },
+    "id": "c82bf0b0-3e5d-4037-b80e-23ba7b8c10b9",
+    "namedScores": {
+     "accuracy": 1
+    },
+    "prompt": {
+     "raw": "Say 1,204 twice: 1,204",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 1,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Say 1,204 twice: 1,204",
+     "raw": "Say 1,204 twice: 1,204",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 2,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 0
+   },
+   {
+    "error": "timeout",
+    "gradingResult": null,
+    "id": "715e867a-1704-4b85-9e16-c0ceb500e0e7",
+    "namedScores": {},
+    "prompt": {
+     "raw": "Echo: 1,204",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 2,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "error": "timeout"
+    },
+    "score": 0,
+    "success": false,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 3,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 2
+   },
+   {
+    "error": "timeout",
+    "gradingResult": null,
+    "id": "4b5f13bc-d6c1-4b8d-906c-e58fac9b9686",
+    "namedScores": {},
+    "prompt": {
+     "raw": "Say 1,204 twice: 1,204",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 3,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "error": "timeout"
+    },
+    "score": 0,
+    "success": false,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 3,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 2
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "1,204",
+        "metric": "accuracy"
+       }
+      }
+     ]
+    },
+    "id": "cf042ca1-c34e-4a14-a23e-1515f581739d",
+    "namedScores": {
+     "accuracy": 1
+    },
+    "prompt": {
+     "raw": "Echo: 1,204",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 0,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Echo: 1,204",
+     "raw": "Echo: 1,204",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 3,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "accuracy": 1
+     },
+     "namedScoreWeights": {
+      "accuracy": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "contains",
+        "value": "1,204",
+        "metric": "accuracy"
+       }
+      }
+     ]
+    },
+    "id": "89390466-217c-4284-ace9-e0b21c75c5a1",
+    "namedScores": {
+     "accuracy": 1
+    },
+    "prompt": {
+     "raw": "Say 1,204 twice: 1,204",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 1,
+    "repeatGroupId": "test-1-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Say 1,204 twice: 1,204",
+     "raw": "Say 1,204 twice: 1,204",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 1,
+    "success": true,
+    "testCase": {
+     "description": "arithmetic",
+     "vars": {
+      "answer": "1,204"
+     },
+     "metadata": {
+      "suite": "smoke",
+      "category": "math"
+     },
+     "assert": [
+      {
+       "type": "contains",
+       "value": "1,204",
+       "metric": "accuracy"
+      }
+     ],
+     "options": {}
+    },
+    "testIdx": 3,
+    "vars": {
+     "answer": "1,204"
+    },
+    "metadata": {
+     "suite": "smoke",
+     "category": "math"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.1
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "d91b282d-fe0b-46c2-8487-6cf790a0cd12",
+    "namedScores": {
+     "partial": 0.1
+    },
+    "prompt": {
+     "raw": "Echo: a, \"b\"\nc",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 2,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "I do not know"
+    },
+    "score": 0.1,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 4,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.6,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.6
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.6,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "d27ea642-a0aa-42f1-93c4-928a151a6fe4",
+    "namedScores": {
+     "partial": 0.6
+    },
+    "prompt": {
+     "raw": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 3,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "Paris Paris c"
+    },
+    "score": 0.6,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 4,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.6,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.6
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.6,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "b13dfb41-9af7-42e6-914d-0b0c7d2df83d",
+    "namedScores": {
+     "partial": 0.6
+    },
+    "prompt": {
+     "raw": "Echo: a, \"b\"\nc",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 0,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Echo: a, \"b\"\nc",
+     "raw": "Echo: a, \"b\"\nc",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 0.6,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 4,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.6,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.6
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.6,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "0edb0323-166a-4f18-ad0d-49b95e78df90",
+    "namedScores": {
+     "partial": 0.6
+    },
+    "prompt": {
+     "raw": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 1,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 0,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "raw": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 0.6,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 4,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.1,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.1
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.1,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "bffa5e8d-494a-437b-8f93-6c74005fbdf8",
+    "namedScores": {
+     "partial": 0.1
+    },
+    "prompt": {
+     "raw": "Echo: a, \"b\"\nc",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 2,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "I do not know"
+    },
+    "score": 0.1,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 5,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.6,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.6
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.6,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "8eadafda-0974-4582-a269-4b6a62a7da7b",
+    "namedScores": {
+     "partial": 0.6
+    },
+    "prompt": {
+     "raw": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 3,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "fixed-model",
+     "label": ""
+    },
+    "response": {
+     "output": "Paris Paris c"
+    },
+    "score": 0.6,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 5,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.6,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.6
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.6,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "4680e835-45df-464a-a580-7f9a0a4a2c4b",
+    "namedScores": {
+     "partial": 0.6
+    },
+    "prompt": {
+     "raw": "Echo: a, \"b\"\nc",
+     "label": "Echo: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 0,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Echo: a, \"b\"\nc",
+     "raw": "Echo: a, \"b\"\nc",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 0.6,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 5,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   },
+   {
+    "gradingResult": {
+     "pass": true,
+     "score": 0.6,
+     "reason": "All assertions passed",
+     "namedScores": {
+      "partial": 0.6
+     },
+     "namedScoreWeights": {
+      "partial": 1
+     },
+     "componentResults": [
+      {
+       "pass": true,
+       "score": 0.6,
+       "reason": "Assertion passed",
+       "assertion": {
+        "type": "javascript",
+        "value": "output.includes(\"c\") ? 0.6 : 0.1",
+        "metric": "partial"
+       }
+      }
+     ]
+    },
+    "id": "51c12b54-d946-4515-a05b-3ae50c1a9c93",
+    "namedScores": {
+     "partial": 0.6
+    },
+    "prompt": {
+     "raw": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "label": "Say {{answer}} twice: {{answer}}",
+     "config": {}
+    },
+    "promptIdx": 1,
+    "repeatGroupId": "test-2-vars-0",
+    "repeatIndex": 1,
+    "provider": {
+     "id": "echo",
+     "label": ""
+    },
+    "response": {
+     "output": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "raw": "Say a, \"b\"\nc twice: a, \"b\"\nc",
+     "cached": false,
+     "isRefusal": false,
+     "metadata": {}
+    },
+    "score": 0.6,
+    "success": true,
+    "testCase": {
+     "description": "comma, quote \" and newline",
+     "vars": {
+      "answer": "a, \"b\"\nc"
+     },
+     "assert": [
+      {
+       "type": "javascript",
+       "value": "output.includes(\"c\") ? 0.6 : 0.1",
+       "metric": "partial"
+      }
+     ],
+     "options": {},
+     "metadata": {
+      "suite": "smoke"
+     }
+    },
+    "testIdx": 5,
+    "vars": {
+     "answer": "a, \"b\"\nc"
+    },
+    "metadata": {
+     "suite": "smoke"
+    },
+    "failureReason": 0
+   }
+  ],
+  "stats": {
+   "successes": 16,
+   "failures": 4,
+   "errors": 4,
+   "durationMs": 190,
+   "evaluationDurationMs": 190
+  },
+  "repeatStability": {
+   "totalGroups": 12,
+   "unstableGroups": 0,
+   "groupsWithErrors": 2,
+   "cachedResults": 0,
+   "groups": [
+    {
+     "repeatGroupId": "test-0-vars-0",
+     "promptIdx": 0,
+     "provider": {
+      "id": "echo",
+      "label": ""
+     },
+     "description": "capital",
+     "promptLabel": "Echo: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    },
+    {
+     "repeatGroupId": "test-0-vars-0",
+     "promptIdx": 1,
+     "provider": {
+      "id": "echo",
+      "label": ""
+     },
+     "description": "capital",
+     "promptLabel": "Say {{answer}} twice: {{answer}}",
+     "repetitions": 2,
+     "passed": 0,
+     "failed": 2,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 0,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0,
+      "upper": 0.6576197724933469
+     }
+    },
+    {
+     "repeatGroupId": "test-0-vars-0",
+     "promptIdx": 2,
+     "provider": {
+      "id": "fixed-model",
+      "label": ""
+     },
+     "description": "capital",
+     "promptLabel": "Echo: {{answer}}",
+     "repetitions": 2,
+     "passed": 0,
+     "failed": 2,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 0,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0,
+      "upper": 0.6576197724933469
+     }
+    },
+    {
+     "repeatGroupId": "test-0-vars-0",
+     "promptIdx": 3,
+     "provider": {
+      "id": "fixed-model",
+      "label": ""
+     },
+     "description": "capital",
+     "promptLabel": "Say {{answer}} twice: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    },
+    {
+     "repeatGroupId": "test-1-vars-0",
+     "promptIdx": 0,
+     "provider": {
+      "id": "echo",
+      "label": ""
+     },
+     "description": "arithmetic",
+     "promptLabel": "Echo: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    },
+    {
+     "repeatGroupId": "test-1-vars-0",
+     "promptIdx": 1,
+     "provider": {
+      "id": "echo",
+      "label": ""
+     },
+     "description": "arithmetic",
+     "promptLabel": "Say {{answer}} twice: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    },
+    {
+     "repeatGroupId": "test-1-vars-0",
+     "promptIdx": 2,
+     "provider": {
+      "id": "fixed-model",
+      "label": ""
+     },
+     "description": "arithmetic",
+     "promptLabel": "Echo: {{answer}}",
+     "repetitions": 2,
+     "passed": 0,
+     "failed": 0,
+     "errors": 2,
+     "cached": 0,
+     "unstable": false
+    },
+    {
+     "repeatGroupId": "test-1-vars-0",
+     "promptIdx": 3,
+     "provider": {
+      "id": "fixed-model",
+      "label": ""
+     },
+     "description": "arithmetic",
+     "promptLabel": "Say {{answer}} twice: {{answer}}",
+     "repetitions": 2,
+     "passed": 0,
+     "failed": 0,
+     "errors": 2,
+     "cached": 0,
+     "unstable": false
+    },
+    {
+     "repeatGroupId": "test-2-vars-0",
+     "promptIdx": 0,
+     "provider": {
+      "id": "echo",
+      "label": ""
+     },
+     "description": "comma, quote \" and newline",
+     "promptLabel": "Echo: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    },
+    {
+     "repeatGroupId": "test-2-vars-0",
+     "promptIdx": 1,
+     "provider": {
+      "id": "echo",
+      "label": ""
+     },
+     "description": "comma, quote \" and newline",
+     "promptLabel": "Say {{answer}} twice: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    },
+    {
+     "repeatGroupId": "test-2-vars-0",
+     "promptIdx": 2,
+     "provider": {
+      "id": "fixed-model",
+      "label": ""
+     },
+     "description": "comma, quote \" and newline",
+     "promptLabel": "Echo: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    },
+    {
+     "repeatGroupId": "test-2-vars-0",
+     "promptIdx": 3,
+     "provider": {
+      "id": "fixed-model",
+      "label": ""
+     },
+     "description": "comma, quote \" and newline",
+     "promptLabel": "Say {{answer}} twice: {{answer}}",
+     "repetitions": 2,
+     "passed": 2,
+     "failed": 0,
+     "errors": 0,
+     "cached": 0,
+     "unstable": false,
+     "passRate": 1,
+     "passRateConfidenceInterval": {
+      "confidenceLevel": 0.95,
+      "lower": 0.34238022750665303,
+      "upper": 1
+     }
+    }
+   ]
+  }
+ },
+ "metadata": {
+  "promptfooVersion": "0.128.0",
+  "nodeVersion": "v22.23.5",
+  "platform": "linux",
+  "arch": "x64",
+  "exportedAt": "2026-12-21T23:12:54.330Z",
+  "evaluationCreatedAt": "2026-12-21T23:12:54.058Z"
+ }
+}

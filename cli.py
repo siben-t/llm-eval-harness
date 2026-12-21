@@ -13,9 +13,11 @@ Response files are named by their filename stem, so `responses_model_a.jsonl`
 becomes the run `responses_model_a` unless you pass `--name`.
 
 Exit codes:
-    0  scored, and any --fail-under threshold was met
-    1  scored, but the overall weighted score fell below the floor
-    2  bad input -- missing file, malformed JSONL, rubric naming unknown checks
+    0  scored, and the whole 95% interval clears any --fail-under floor
+    1  scored, but the floor is not cleared: missed, or too few tasks to tell
+       (--monitor fails only when the interval shows it is missed)
+    2  the check could not run -- missing file, malformed JSONL, rubric naming
+       unknown checks, labels that match nothing
 """
 
 import argparse
@@ -25,12 +27,14 @@ import sys
 
 import pandas as pd
 
-from harness import load_jsonl, load_rubric, overall_scores, score_run
+from common import Gates, guarded, write_json
+from harness import load_jsonl, load_rubric, score_run
 from report import (
     category_summary,
     compare_runs,
     dimension_summary,
     review_queue,
+    run_interval,
     validate_judge,
     win_rate,
 )
@@ -49,18 +53,16 @@ def read_jsonl(path: str, what: str) -> list:
     if not os.path.exists(path):
         raise bad_input(f"error: no such {what} file: {path}")
     try:
-        rows = load_jsonl(path)
-    except json.JSONDecodeError as exc:
-        raise bad_input(f"error: {path} is not valid JSONL — {exc}")
-    if not rows:
-        raise bad_input(f"error: {path} is empty")
-    return rows
+        return load_jsonl(path)
+    except ValueError as exc:
+        raise bad_input(f"error: {exc}")
 
 
 def run_name(path: str, override: str = None) -> str:
     return override or os.path.splitext(os.path.basename(path))[0]
 
 
+@guarded
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(
         prog="llm-eval",
@@ -81,7 +83,9 @@ def main(argv=None) -> int:
     p.add_argument("--queue", metavar="PATH", help="write the review queue as CSV")
     p.add_argument("--queue-threshold", type=float, default=0.7)
     p.add_argument("--fail-under", type=float, metavar="SCORE",
-                   help="exit 1 if a run's mean weighted score is below this")
+                   help="floor on every run's mean weighted score")
+    p.add_argument("--monitor", action="store_true",
+                   help="for a scheduled check: fail only on a proven fault, not on an unsettled one")
     p.add_argument("--json", metavar="PATH", help="write all results as JSON")
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
@@ -99,7 +103,7 @@ def main(argv=None) -> int:
         raise bad_input(f"error: no such rubric: {args.rubric}")
     try:
         rubric = load_rubric(args.rubric)
-    except ValueError as exc:
+    except (ValueError, json.JSONDecodeError) as exc:
         # rubric names a check that doesn't exist -- fail loudly rather than
         # silently scoring three dimensions and calling it four
         raise bad_input(f"error: {exc}")
@@ -122,10 +126,14 @@ def main(argv=None) -> int:
         "dimension_means": dimension_summary(df).round(4).to_dict(),
         "category_means": category_summary(df).round(4).to_dict(),
         "overall": {},
+        "overall_ci": {},
     }
+    gates = Gates(args.monitor)
     for name in names:
-        scores = overall_scores(df[df["run"] == name], rubric)
-        results["overall"][name] = round(float(scores.mean()), 4)
+        value, low, high, n = run_interval(df, rubric, name)
+        results["overall"][name] = round(value, 4)
+        results["overall_ci"][name] = {"low": low, "high": high, "n_tasks": n}
+        gates.add("mean weighted score", name, value, low, high, args.fail_under, "floor", n=n, unit="tasks")
 
     if not args.quiet:
         print("=" * 62)
@@ -134,31 +142,36 @@ def main(argv=None) -> int:
         print("=" * 62)
         print("\nMean score by dimension:")
         print(dimension_summary(df).round(3).to_string())
-        print("\nWeighted overall:")
-        for name, value in results["overall"].items():
-            print(f"  {name:<28} {value:.3f}")
+        print("\nWeighted overall, with a 95% interval over the tasks:")
+        for r in gates.readings:
+            print(f"  {r['subject']:<28} {r['value']:.3f} [{r['low']:.3f}, {r['high']:.3f}]")
 
     if args.compare:
         comparison = compare_runs(df, rubric, names[0], names[1])
-        wr = win_rate(comparison, names[0], names[1])
-        results["head_to_head"] = {k: int(v) if k != "n" else int(v)
-                                   for k, v in wr.items()}
+        wr = results["head_to_head"] = win_rate(comparison, names[0], names[1])
         if not args.quiet:
             print(f"\nHead-to-head {names[0]} vs {names[1]}: "
                   f"{wr['wins']}W / {wr['ties']}T / {wr['losses']}L of {wr['n']}")
+            told = "shown" if wr["low"] > 0 or wr["high"] < 0 else "NOT shown: the interval includes zero"
+            print(f"mean difference {wr['change']:+.3f} [{wr['low']:+.3f}, {wr['high']:+.3f}], "
+                  f"exact p = {wr['p']:.4f}: a real difference is {told}")
             print("\nLargest per-task gaps:")
-            print(comparison.head(5).to_string())
-            print("\nNote: no significance test. With a few dozen tasks a gap of")
-            print("a few points is noise. Treat this as a direction, not a verdict.")
+            print(comparison.round(3).head(5).to_string())
+        gates.add(f"{names[0]} minus {names[1]}", "matched tasks", wr["change"], wr["low"], wr["high"],
+                  None, "floor", n=wr["n"], unit="tasks", p=wr["p"], signed=True)
 
     if args.human_labels:
         if not os.path.exists(args.human_labels):
             raise bad_input(f"error: no such labels file: {args.human_labels}")
         target = names[-1]
-        summary, merged = validate_judge(df, args.human_labels, target)
+        try:
+            summary, merged = validate_judge(df, args.human_labels, target)
+        except ValueError as exc:
+            raise bad_input(f"error: {exc}")
         results["judge_validation"] = {
             "run": target,
             "per_dimension": summary.to_dict(),
+            "n_checked": len(merged),
             "n_disagreements": int((~merged["agree"]).sum()),
         }
         if not args.quiet:
@@ -170,7 +183,7 @@ def main(argv=None) -> int:
                 print(bad[["task_id", "dimension", "human_score", "score"]]
                       .to_string(index=False))
             else:
-                print("No disagreements on the audited subset.")
+                print(f"No disagreements on the {len(merged)} labels checked.")
 
     if args.queue:
         queue = review_queue(df, rubric, names[-1], threshold=args.queue_threshold)
@@ -179,27 +192,17 @@ def main(argv=None) -> int:
         if not args.quiet:
             print(f"\nWrote {len(queue)} low-scoring tasks to {args.queue}")
 
-    status = EXIT_OK
-    if args.fail_under is not None:
-        failing = {n: v for n, v in results["overall"].items()
-                   if v < args.fail_under}
-        results["fail_under"] = {"threshold": args.fail_under,
-                                 "failing_runs": failing,
-                                 "passed": not failing}
-        status = EXIT_BELOW_THRESHOLD if failing else EXIT_OK
-        if not args.quiet:
-            verdict = "FAIL" if failing else "PASS"
-            print(f"\n[{verdict}] floor {args.fail_under:.2f}")
-            for name, value in failing.items():
-                print(f"       {name}: {value:.3f}")
-
+    results["readings"] = gates.readings
+    if gates.gated:
+        failing = {r["subject"]: r["value"] for r in gates.gated if r["fails"]}
+        results["fail_under"] = {"threshold": args.fail_under, "failing_runs": failing, "passed": not failing}
+        results["gates"] = gates.report()
+        gates.show((lambda *a: None) if args.quiet else print)
     if args.json:
-        with open(args.json, "w") as f:
-            json.dump(results, f, indent=2)
+        write_json(args.json, results)
         if not args.quiet:
             print(f"Wrote {args.json}")
-
-    return status
+    return gates.exit_code()
 
 
 if __name__ == "__main__":

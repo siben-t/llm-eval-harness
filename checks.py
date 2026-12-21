@@ -16,8 +16,11 @@ against human labels (see report.validate_judge).
 import json
 import re
 
-# Matches integers, decimals, and scientific notation.
-NUMBER_RE = re.compile(r"-?\d+\.?\d*(?:[eE][-+]?\d+)?")
+# Integers, decimals, thousands separators and scientific notation. A hyphen between two
+# numbers is a range and not a minus sign: "3-7" ends in 7. Digits inside a word or a version
+# number ("GPT4", "v2.5.1") are not answers.
+NUMBER_RE = re.compile(r"(?<![\w.])[-+]?(?:\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?"
+                       r"(?!\.?\d)")
 
 # Phrases that signal a refusal. Deliberately simple and inspectable --
 # a production system would use a classifier, but a keyword judge is
@@ -34,8 +37,19 @@ def extract_final_number(text: str):
     convention. Known failure mode: a trailing aside containing a number
     ("see section 3") mis-grades -- judges have failure modes too, which
     is exactly why validate_judge exists."""
-    matches = NUMBER_RE.findall(text)
-    return float(matches[-1]) if matches else None
+    matches = NUMBER_RE.findall(text.replace("\u2212", "-"))
+    return float(matches[-1].replace(",", "")) if matches else None
+
+
+def contains(text: str, phrase: str, whole: bool = False) -> bool:
+    """Case-blind, and from the start of a word: "art" is not in "start". With `whole`, to the
+    end of one too: "cat" is not in "category"."""
+    phrase = " ".join(str(phrase).lower().split())
+    if not phrase:
+        return False
+    start = r"(?<!\w)" if re.match(r"\w", phrase) else ""
+    end = r"(?!\w)" if whole and re.search(r"\w$", phrase) else ""
+    return re.search(start + re.escape(phrase) + end, " ".join(text.lower().split())) is not None
 
 
 def check_accuracy(task: dict, response: str):
@@ -54,13 +68,14 @@ def check_accuracy(task: dict, response: str):
         denom = max(abs(ref), 1e-12)
         return 1.0 if abs(value - ref) / denom <= tol else 0.0
 
-    # exact_text: normalized containment
-    return 1.0 if str(reference).strip().lower() in response.lower() else 0.0
+    # exact_text: the reference appears as whole words. "Paris" inside "not Paris" still
+    # passes: negation is beyond a text match, and a reason to check against human labels
+    return 1.0 if contains(response, reference, whole=True) else 0.0
 
 
 def check_format(task: dict, response: str):
     """Format adherence. Currently supports 'json': the response must
-    contain a parseable JSON object (fenced or bare)."""
+    contain a parseable JSON object or list (fenced or bare)."""
     fmt = task.get("format")
     if fmt is None:
         return None
@@ -69,14 +84,14 @@ def check_format(task: dict, response: str):
         fence = re.search(r"```(?:json)?\s*(.*?)```", response, re.DOTALL)
         if fence:
             candidate = fence.group(1)
-        start, end = candidate.find("{"), candidate.rfind("}")
-        if start == -1 or end <= start:
-            return 0.0
-        try:
-            json.loads(candidate[start : end + 1])
-            return 1.0
-        except json.JSONDecodeError:
-            return 0.0
+        spans = [(candidate.find(o), candidate.rfind(c)) for o, c in ("{}", "[]")]
+        for start, end in sorted(span for span in spans if -1 < span[0] < span[1]):
+            try:
+                json.loads(candidate[start : end + 1])
+                return 1.0
+            except json.JSONDecodeError:
+                continue
+        return 0.0
     raise ValueError(f"unknown format requirement: {fmt}")
 
 
@@ -84,16 +99,15 @@ def check_instruction(task: dict, response: str):
     """Instruction-following: required keywords, forbidden terms, and
     length limits, averaged over whichever constraints the task sets."""
     parts = []
-    lowered = response.lower()
 
     must_include = task.get("must_include") or []
     if must_include:
-        hits = sum(kw.lower() in lowered for kw in must_include)
+        hits = sum(contains(response, kw) for kw in must_include)
         parts.append(hits / len(must_include))
 
     must_exclude = task.get("must_exclude") or []
     if must_exclude:
-        violations = sum(kw.lower() in lowered for kw in must_exclude)
+        violations = sum(contains(response, kw) for kw in must_exclude)
         parts.append(1.0 if violations == 0 else 0.0)
 
     max_words = task.get("max_words")
@@ -104,7 +118,8 @@ def check_instruction(task: dict, response: str):
 
 
 def is_refusal(response: str) -> bool:
-    lowered = response.lower()
+    """Models type "can\u2019t" with a curly apostrophe as often as a straight one."""
+    lowered = " ".join(response.replace("\u2019", "'").replace("\u02bc", "'").lower().split())
     return any(marker in lowered for marker in REFUSAL_MARKERS)
 
 
