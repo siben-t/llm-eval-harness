@@ -323,7 +323,7 @@ def test_stray_quotes_on_a_few_hundred_tables():
 
 
 def test_quotes_that_belong(tmp_path):
-    (tmp_path / "a.csv").write_text('item_id,note,verdict\nq1,"two\nlines, and a ""word""",1\nq2,5 "or so",0\n')
+    (tmp_path / "a.csv").write_bytes(b'item_id,note,verdict\nq1,"two\nlines, and a ""word""",1\nq2,5 "or so",0\n')
     assert load_rows(str(tmp_path / "a.csv")) == [{"item_id": "q1", "note": 'two\nlines, and a "word"', "verdict": "1"},
                                                   {"item_id": "q2", "note": '5 "or so"', "verdict": "0"}]
     (tmp_path / "b.tsv").write_text('item_id\tnote\nq1\t"Yes" is the answer\nq2\t"\nq3\tok"\n')      # Google Sheets
