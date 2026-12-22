@@ -12,7 +12,7 @@ import json
 import pandas as pd
 
 from checks import CHECKS
-from common import load_rows, read_text
+from common import as_id, load_rows, read_text
 
 
 def load_jsonl(path: str) -> list:
@@ -38,6 +38,7 @@ def score_run(tasks: list, responses: list, rubric: dict,
     """Score one model run. Returns long-format DataFrame with columns:
     run, task_id, category, dimension, score. Dimensions that don't
     apply to a task are simply absent (None scores are dropped)."""
+    tasks, responses = ([{**r, "task_id": as_id(r.get("task_id"))} for r in rows] for rows in (tasks, responses))
     for rows, what, need in ((tasks, "task", ("task_id",)), (responses, "response", ("task_id", "response"))):
         for n, r in enumerate(rows, 1):
             absent = [c for c in need if r.get(c) is None]

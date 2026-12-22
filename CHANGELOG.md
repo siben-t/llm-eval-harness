@@ -10,7 +10,11 @@ gate open, or a number look better than it was, in version 1.
   `--fail-kappa` and `--fail-false-pass` without the grader's verdicts, and `--fail-probes`
   without a grader were skipped, and the run exited 0. They exit 2.
 - A judge that called every pair a tie had no bias by definition, and passed.
-- `--fail-probes` passed when no task could be probed.
+- `--fail-probes` passed when no task could be probed, or only one could.
+- A grader that called `sys.exit(0)` or `os._exit(0)` ended the run with a pass. Graders now
+  run in a process of their own, and a run that didn't finish is a 2.
+- Tasks that an agent never ran were left out of its pass^k without a word.
+- Two response files with the same name were pooled into one run, good and bad together.
 - Gates compared the estimate with the limit and ignored the interval. A perfect score on a few
   tasks passed any floor. They now need the whole interval, and `--monitor` keeps the old
   spirit for scheduled checks: fail on a proven fault only.
@@ -21,7 +25,8 @@ gate open, or a number look better than it was, in version 1.
 - Error rates from a labeled sample were counted on the labeled rows alone, which is wrong
   when passes and fails weren't labeled in proportion.
 - Runs of the same task were counted as independent, so the length profile's p-value was too
-  small. Rates, kappa and pass^k had no interval at all.
+  small. Rates, kappa and pass^k had no interval at all. The new ones leave room for a rare
+  failure that the sample didn't show, also when every score is about the same.
 - The interval on position bias counted the two verdicts on a pair as independent, and was up
   to three times too wide.
 - Self-preference took a judge's own model being slightly better for favoritism, and counted
@@ -35,6 +40,8 @@ gate open, or a number look better than it was, in version 1.
 - `--compare` had no significance test. It has an interval and an exact one.
 
 **New**
+- `tests/test_review.py`: an attack on version 2 before its release, one test for each way in
+  that worked.
 - `golden.py`: the real pass rate behind a judge's, from a few labels; which items to label;
   and uplift on held-out items.
 - `compare.py`: old against new on matched items, with a non-inferiority margin and categories.

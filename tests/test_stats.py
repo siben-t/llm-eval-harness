@@ -45,8 +45,21 @@ def test_paired_interval():
     assert paired_ci([0.0] * 5000)[2] < 0.002
     value, low, high = paired_ci([1] * 12 + [-1] * 4 + [0] * 84)
     assert value == pytest.approx(0.08) and low == pytest.approx((8 - 1.959964 * math.sqrt(18 - 64 / 102)) / 102)
-    tiny = paired_ci([0.01, -0.01] * 50)
-    assert tiny[2] < 0.01                                                   # scaled to the data, not to 1
+    small = paired_ci([0.01, -0.01] * 50)                                   # graded scores that hardly move: one
+    assert small[1] == pytest.approx(-0.037, abs=0.001)                     # item in 27 could still collapse
+    assert -0.001 < paired_ci([0.01, -0.01] * 5000)[1] < 0                  # and in 10,000 that is ruled out
+
+
+def test_a_score_that_hardly_varies_still_leaves_room_for_a_rare_failure():
+    assert mean_ci([0.9] * 30)[1] < 0.80 and mean_ci([0.9] * 3000)[1] > 0.89
+    assert mean_ci([1.0] * 12)[1:] == pytest.approx(wilson_ci(12, 12))      # plain passes and fails: Wilson
+    rng = np.random.default_rng(0)
+    missed = {"mean": 0, "change": 0}
+    for _ in range(2000):                                                   # one task in twenty scores 0
+        zero = rng.random(60) < 0.05
+        missed["mean"] += mean_ci(np.where(zero, 0.0, 0.95))[1] > 0.95 * 0.95
+        missed["change"] += paired_ci(np.where(zero, -1.0, 0.01))[1] > 0.95 * 0.01 - 0.05
+    assert max(missed.values()) <= 0.025 * 2000, missed                     # the spread alone: one in six
 
 
 def test_mean_interval_weighs_runs_and_counts_tasks():

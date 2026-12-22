@@ -12,10 +12,10 @@ of the evidence. Matching them item by item cancels how hard each item is.
   --by COLUMN     the same for each category, with intervals widened for the number of
                   categories. A gain overall can hide a loss in the one that matters
 
-An item scored several times counts once, at its mean. An item missing from one side, or
-there without a score, is an error, because the ones that go missing are often the timeouts
-and the crashes. --missing fail counts it as a failure; --missing drop leaves it out and
-says how many.
+An item scored several times counts once, at its mean. An item missing from one side is an
+error, and so is a run without a score, because the ones that go missing are often the
+timeouts and the crashes. --missing fail counts them as failures; --missing drop leaves them
+out and says how many.
 
 Reads what adapters.py reads: Promptfoo, pytest, Braintrust and LangSmith exports, or a
 plain table with an id and a score per row. Nothing here calls a model.
@@ -31,21 +31,29 @@ import sys
 import pandas as pd
 
 from adapters import load_results, parse_map
-from common import Gates, guarded, write_json
+from common import Gates, guarded
 from stats import Z_95, mean_ci, paired_ci, sign_test
 
 
-def item_scores(rows: list, what: str) -> pd.DataFrame:
-    """One row per item: its mean score, and the first value of every other column. A row
-    without a score is left out, and its item is then missing from this side."""
-    df = pd.DataFrame([r for r in rows if r["score"] is not None])
-    if not len(df):
+def item_scores(rows: list, what: str, missing: str = "error") -> pd.DataFrame:
+    """One row per item: its mean score, and the first value of every other column. `missing`
+    says what becomes of a row without a score; attrs["unscored"] says how many there were."""
+    blank = [r for r in rows if r["score"] is None]
+    if len(blank) == len(rows):
         raise ValueError(f"{what}: no row has a score")
+    if blank and missing == "error":
+        why = blank[0].get("why_no_score")
+        raise ValueError(f"{what}: {len(blank)} result(s) have no score, e.g. {blank[0]['item_id']!r}"
+                         f"{f' ({why})' if why else ''}. Say what to do with them: --missing fail or --missing drop")
+    df = pd.DataFrame([r if r["score"] is not None else {**r, "score": 0.0} for r in rows
+                       if r["score"] is not None or missing == "fail"])
     if not df["score"].between(0, 1).all():
         worst = df.loc[~df["score"].between(0, 1), "score"].iloc[0]
         raise ValueError(f"{what}: scores must lie between 0 and 1, got {worst:g}; divide by the top of the scale")
     first = df.drop(columns="score").groupby("item_id", sort=False).first()
-    return first.assign(score=df.groupby("item_id")["score"].mean())
+    out = first.assign(score=df.groupby("item_id")["score"].mean())
+    out.attrs["unscored"] = len(blank)
+    return out
 
 
 def pair_up(old: pd.DataFrame, new: pd.DataFrame, missing: str = "error") -> tuple:
@@ -93,7 +101,7 @@ def main(argv=None) -> int:
     p.add_argument("--new-only", action="append", metavar="FIELD=VALUE", help="the same for the new file")
     p.add_argument("--by", metavar="COLUMN", help="also compare within each value of this column")
     p.add_argument("--missing", choices=["error", "fail", "drop"], default="error",
-                   help="what to do with an item that only one side has")
+                   help="what to do with an item that only one side has, and with a run that has no score")
     p.add_argument("--margin", type=float, metavar="M", help="the new one may be worse by at most M")
     p.add_argument("--margin-by", type=float, metavar="M", help="the same, for every category of --by")
     p.add_argument("--fail-under", type=float, metavar="SCORE", help="floor on the new one's mean score")
@@ -103,27 +111,26 @@ def main(argv=None) -> int:
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
     say = (lambda *a, **k: None) if args.quiet else print
-    for flag, value in (("--margin", args.margin), ("--margin-by", args.margin_by)):
-        if value is not None and value < 0:
-            raise ValueError(f"{flag} is how much worse is acceptable, so it can't be negative")
+    gates = Gates({"--margin": args.margin, "--margin-by": args.margin_by, "--fail-under": args.fail_under}, args.monitor)
     if args.margin_by is not None and not args.by:
         raise ValueError("--margin-by needs --by")
 
     keep = [args.by] if args.by else []
-    old, new = (item_scores(load_results(f, args.map, keep, parse_map(only)), f)
+    old, new = (item_scores(load_results(f, args.map, keep, parse_map(only)), f, args.missing)
                 for f, only in ((args.old, args.old_only), (args.new, args.new_only)))
     pairs, alone = pair_up(old, new, args.missing)
-    gates = Gates(args.monitor)
     total = paired_change(pairs["old"], pairs["new"])
-    results = {"items": len(pairs), "items_on_one_side": alone, "missing": args.missing, "overall": total,
-               "verdict": verdict(total)}
+    unscored = {"old": old.attrs["unscored"], "new": new.attrs["unscored"]}
+    results = {"items": len(pairs), "items_on_one_side": alone, "runs_without_a_score": unscored,
+               "missing": args.missing, "overall": total, "verdict": verdict(total)}
     say(f"{len(pairs)} matched items" + (f", {alone} on one side only ({args.missing})" if alone else ""))
+    if any(unscored.values()):
+        say(f"  without a score: {unscored['old']} old and {unscored['new']} new results ({args.missing})")
     say(f"  old {total['old']:.3f}   new {total['new']:.3f}   change {total['change']:+.3f} "
         f"[{total['low']:+.3f}, {total['high']:+.3f}]   {verdict(total)}")
     say(f"  {total['wins']} better, {total['losses']} worse, {total['ties']} the same   exact p = {total['p']:.4f}")
-    floor = None if args.margin is None else -args.margin
-    gates.add("new minus old", "all items", total["change"], total["low"], total["high"], floor, "floor",
-              n=total["n"], p=total["p"], signed=True)
+    gates.add("new minus old", "all items", total["change"], total["low"], total["high"], "--margin", "floor",
+              n=total["n"], p=total["p"], signed=True, margin=True)
     if args.by:
         labels = old[args.by].combine_first(new[args.by]).reindex(pairs.index)
         if labels.isna().any():
@@ -136,18 +143,11 @@ def main(argv=None) -> int:
             say(f"  {name:<24}{c['n']:>5}   {c['old']:.3f} -> {c['new']:.3f}   {c['change']:+.3f} "
                 f"[{c['low']:+.3f}, {c['high']:+.3f}]   {verdict(c)}")
             gates.add("new minus old", name, c["change"], c["low"], c["high"],
-                      None if args.margin_by is None else -args.margin_by, "floor", n=c["n"], p=c["p"], signed=True)
+                      "--margin-by", "floor", n=c["n"], p=c["p"], signed=True, margin=True)
     if args.fail_under is not None:
         value, low, high = mean_ci(pairs["new"])
-        gates.add("mean score", "new", value, low, high, args.fail_under, "floor", n=len(pairs))
-    results["readings"] = gates.readings
-    if gates.gated:
-        results["gates"] = gates.report()
-        gates.show(say)
-    if args.json:
-        write_json(args.json, results)
-        say(f"\nWrote {args.json}")
-    return gates.exit_code()
+        gates.add("mean score", "new", value, low, high, "--fail-under", "floor", n=len(pairs))
+    return gates.close(results, say, args.json)
 
 
 if __name__ == "__main__":

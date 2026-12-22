@@ -1,7 +1,7 @@
 """A tour on the bundled synthetic data: two model runs, three judges, four agents and a
 grader, each with faults planted in it. It ends with the one-page scorecard.
 
-Run:  python demo.py        (writes output/ and figures/, takes a few seconds)
+Run:  python demo.py        (writes output/, takes a few seconds)
 """
 
 import json
@@ -51,8 +51,8 @@ def two_runs() -> None:
     checked, merged = validate_judge(df, "data/human_labels.csv", "model_b")
     print(f"\n{len(queue)} low-scoring model_b tasks are in output/review_queue_model_b.csv.")
     print(f"The checks agree with {int(merged['agree'].sum())} of {len(merged)} hand labels.")
-    plot_dimension_comparison(df, "figures/dimension_comparison.png")
-    plot_category_heatmap(df, "model_b", "figures/category_heatmap.png")
+    plot_dimension_comparison(df, "output/dimension_comparison.png")
+    plot_category_heatmap(df, "model_b", "output/category_heatmap.png")
 
 
 def the_real_rate() -> None:
@@ -87,7 +87,6 @@ def the_agents() -> None:
 
 def main() -> None:
     os.makedirs("output", exist_ok=True)
-    os.makedirs("figures", exist_ok=True)
     two_runs()
     the_real_rate()
     the_judges()

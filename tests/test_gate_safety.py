@@ -81,6 +81,8 @@ def test_a_grader_with_nothing_to_probe_has_shown_nothing(tmp_path):            
     ["--pairwise", PAIRS, "--own", "judge_alpha=model_alhpa", "--fail-beta", "0.15"],    # v1: a typo
     ["--binary", BINARY, "--fail-position-bias", "0.1"],                                 # v1: the other file
     ["--pairwise", PAIRS, "--fail-drift", "0.1"],                                        # v1
+    ["--binary", "{one_batch}", "--fail-drift", "0.1"],                                  # v1: nothing to compare
+    ["--pairwise", PAIRS, "--fail-position-bias", "10"],                                 # v1: ten percent is 0.10
     ["--binary", "{unlabeled}", "--fail-drift", "0.1"],                                  # v1: no truth
     ["--binary", "{unlabeled}", "--fail-fpr", "0.1"],
     ["--binary", "{unlabeled}", "--true-rate-floor", "0.5"],
@@ -88,7 +90,9 @@ def test_a_grader_with_nothing_to_probe_has_shown_nothing(tmp_path):            
     ["--binary", "{unlabeled}", "--fail-leniency", "0.1"]])
 def test_judge_gates_without_their_data_exit_two(tmp_path, args):
     plain = write(tmp_path / "u.jsonl", [dict(item_id=i, judge="j", examinee="m", verdict=1) for i in range(20)])
-    assert judge(*[a.replace("{unlabeled}", plain) for a in args]) == 2
+    one = write(tmp_path / "o.jsonl", [dict(item_id=i, judge="j", examinee="m", verdict=1, truth=i % 2, batch=1)
+                                       for i in range(20)])
+    assert judge(*[a.replace("{unlabeled}", plain).replace("{one_batch}", one) for a in args]) == 2
 
 
 @pytest.mark.parametrize("gate", [["--fail-kappa", "0.6"], ["--fail-false-pass", "0.2"], ["--fail-false-fail", "0.2"],
@@ -137,9 +141,19 @@ def test_a_perfect_score_on_a_few_tasks_does_not_prove_a_high_floor(tmp_path):  
 def test_four_states_and_what_a_monitor_does_with_them(value, low, high, limit, kind, state, monitor_fails):
     assert state_of(value, low, high, limit, kind) == state
     for monitor, fails in ((False, state != "verified"), (True, monitor_fails)):
-        gates = Gates(monitor)
-        gates.add("x", "y", value, low, high, limit, kind)
-        assert (gates.exit_code() == 1) == fails
+        gates = Gates({"--fail-x": limit}, monitor)
+        gates.add("x", "y", value, low, high, "--fail-x", kind)
+        assert (gates.close({}, lambda *a: None) == 1) == fails
+
+
+def test_a_limit_that_nothing_answered_is_an_error_and_so_is_ten_for_ten_percent():
+    gates = Gates({"--fail-x": 0.1, "--fail-y": 0.1})
+    gates.add("x", "y", 0.05, 0.02, 0.08, "--fail-x", "ceiling")
+    with pytest.raises(ValueError, match="--fail-y"):
+        gates.close({}, print)
+    for limit in (10, -0.1):
+        with pytest.raises(ValueError, match="ten percent is 0.10"):
+            Gates({"--fail-x": limit})
 
 
 def test_to_settle_is_the_sample_that_settles_it():

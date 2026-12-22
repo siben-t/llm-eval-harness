@@ -27,7 +27,7 @@ import sys
 
 import pandas as pd
 
-from common import Gates, guarded, write_json
+from common import Gates, guarded
 from harness import load_jsonl, load_rubric, score_run
 from report import (
     category_summary,
@@ -90,6 +90,10 @@ def main(argv=None) -> int:
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
 
+    try:
+        gates = Gates({"--fail-under": args.fail_under}, args.monitor)
+    except ValueError as exc:
+        raise bad_input(f"error: {exc}")
     if args.name and len(args.name) != len(args.responses):
         raise bad_input(
             f"error: {len(args.name)} --name values for "
@@ -111,6 +115,8 @@ def main(argv=None) -> int:
     names, frames = [], []
     for i, path in enumerate(args.responses):
         name = run_name(path, args.name[i] if args.name else None)
+        if name in names:                       # pooled under one name, a bad run could hide behind a good one
+            raise bad_input(f"error: two runs are called {name!r}: give each its own --name, in the order of the files")
         responses = read_jsonl(path, "responses")
         try:
             frames.append(score_run(tasks, responses, rubric, name))
@@ -128,12 +134,11 @@ def main(argv=None) -> int:
         "overall": {},
         "overall_ci": {},
     }
-    gates = Gates(args.monitor)
     for name in names:
         value, low, high, n = run_interval(df, rubric, name)
         results["overall"][name] = round(value, 4)
         results["overall_ci"][name] = {"low": low, "high": high, "n_tasks": n}
-        gates.add("mean weighted score", name, value, low, high, args.fail_under, "floor", n=n, unit="tasks")
+        gates.add("mean weighted score", name, value, low, high, "--fail-under", "floor", n=n, unit="tasks")
 
     if not args.quiet:
         print("=" * 62)
@@ -192,17 +197,10 @@ def main(argv=None) -> int:
         if not args.quiet:
             print(f"\nWrote {len(queue)} low-scoring tasks to {args.queue}")
 
-    results["readings"] = gates.readings
     if gates.gated:
         failing = {r["subject"]: r["value"] for r in gates.gated if r["fails"]}
         results["fail_under"] = {"threshold": args.fail_under, "failing_runs": failing, "passed": not failing}
-        results["gates"] = gates.report()
-        gates.show((lambda *a: None) if args.quiet else print)
-    if args.json:
-        write_json(args.json, results)
-        if not args.quiet:
-            print(f"Wrote {args.json}")
-    return gates.exit_code()
+    return gates.close(results, (lambda *a: None) if args.quiet else print, args.json)
 
 
 if __name__ == "__main__":

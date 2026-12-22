@@ -14,13 +14,15 @@
     python golden.py uplift --golden golden.csv --before before.jsonl --after after.jsonl --margin 0.05
 
 verdicts: item_id, judge, examinee, verdict (or a Promptfoo export). labels and golden:
-item_id and truth (yes/no words or 0/1), with examinee when several systems answered the
-same items. Nothing here calls a model.
+item_id and truth (yes/no words or 0/1). A label is about one answer, so the file needs an
+examinee column when several systems answered the same items, and a run column when one
+answered them more than once. Nothing here calls a model.
 
 Exit 0 if every gated reading is verified; 1 if any isn't; 2 if a check could not run.
 """
 
 import argparse
+import collections
 import csv
 import random
 import sys
@@ -28,7 +30,7 @@ import sys
 import pandas as pd
 
 from adapters import load_verdicts
-from common import EXIT_OK, Gates, as_binary, guarded, load_rows, write_json
+from common import EXIT_OK, Gates, as_binary, as_id, guarded, load_rows
 from compare import paired_change
 from stats import cohen_kappa, mean_ci, rate, true_rate_ci
 
@@ -58,17 +60,32 @@ def pick(rows: list, n: int, seed: int = 0) -> list:
 
 def attach_labels(rows: list, labels: list) -> pd.DataFrame:
     """Verdicts with the human label beside them. A label that fits no verdict is an error:
-    dropped quietly, it would leave a smaller check than the one that was asked for."""
+    dropped quietly, it would leave a smaller check than the one that was asked for. So is a
+    label that could be about any of several answers."""
     df, lab = pd.DataFrame(rows), pd.DataFrame(labels)
-    keys = ["item_id"] + (["examinee"] if "examinee" in df.columns and "examinee" in lab.columns else [])
+    keys = ["item_id"] + [c for c in ("examinee", "run") if c in df.columns and c in lab.columns]
     column = next((c for c in (BLANK, "human", "label", "human_success") if c in lab.columns), None)
     if "item_id" not in lab.columns or column is None:
         raise ValueError(f"the labels need item_id and {BLANK} columns; they have {list(lab.columns)}")
     lab = lab.assign(truth=[as_binary(v) for v in lab[column]])[keys + ["truth"]].dropna(subset=["truth"])
     if not len(lab):
         raise ValueError(f"no label is filled in: the {column} column is blank")
-    for frame in (df, lab):
-        frame[keys] = frame[keys].astype(str)
+    for frame, what in ((df, "verdict"), (lab, "label")):
+        for c in keys:
+            frame[c] = [as_id(v) for v in frame[c]]
+            if frame[c].isna().any():
+                raise ValueError(f"{int(frame[c].isna().sum())} {what}(s) have a blank {c}")
+    if "examinee" not in keys:
+        for frame, what, other in ((df, "verdicts", "labels"), (pd.DataFrame(labels), "labels", "verdicts")):
+            if "examinee" in frame.columns and frame["examinee"].nunique() > 1:
+                raise ValueError(f"the {what} cover {frame['examinee'].nunique()} examinees and the {other} don't say whose "
+                                 "answer each one is about: add an examinee column")
+    if "run" in df.columns and "run" not in keys and "output" in df.columns:
+        answers = df[df["item_id"].isin(lab["item_id"])].groupby(
+            ["item_id", "examinee"] if "examinee" in df.columns else "item_id")["output"].nunique()
+        if (answers > 1).any():
+            raise ValueError(f"{int((answers > 1).sum())} labeled item(s) got a different answer in each run and the labels "
+                             "don't say which one they are about: add a run column")
     if lab.duplicated(keys).any():
         one = lab[lab.duplicated(keys, keep=False)]
         if one.groupby(keys)["truth"].nunique().max() > 1:
@@ -109,16 +126,17 @@ def uplift(golden: list, before: list, after: list, used=()) -> dict:
 
     Draw the held-out items at random. A set made of the items the old judge got wrong makes
     any new judge look better, even one that is worse everywhere else."""
-    seen = {str(u) for u in used}
-    leaked = sorted(seen & {str(g["item_id"]) for g in golden})
+    seen = {as_id(u) for u in used}
+    leaked = sorted(seen & {as_id(g.get("item_id")) for g in golden})
     if leaked:
         raise ValueError(f"{len(leaked)} golden item(s) were used in the rewrite, e.g. {leaked[0]!r}: they are not "
                          "held out")
     joined = {}
+    named = all(any(r.get("examinee") is not None for r in rows) for rows in (before, after))
     for when, rows in (("before", before), ("after", after)):
         df = attach_labels(rows, golden)
         df = df[df["truth"].notna()]
-        keys = ["item_id"] + (["examinee"] if "examinee" in df.columns else [])
+        keys = ["item_id"] + (["examinee"] if named else [])
         match = (df["verdict"] == df["truth"]).astype(float)
         joined[when] = match.groupby([df[k] for k in keys]).mean()
         joined[when + "_kappa"] = cohen_kappa(*(int(((df["verdict"] == v) & (df["truth"] == t)).sum())
@@ -128,7 +146,9 @@ def uplift(golden: list, before: list, after: list, used=()) -> dict:
         raise ValueError(f"{int(both.isna().any(axis=1).sum())} golden item(s) have a verdict on one side only, e.g. "
                          f"{both.index[both.isna().any(axis=1)][0]}")
     _, low, high = mean_ci(both["before"])
+    _, after_low, after_high = mean_ci(both["after"])
     return {**paired_change(both["before"], both["after"]), "before_low": low, "before_high": high,
+            "after_low": after_low, "after_high": after_high,
             "kappa_before": joined["before_kappa"], "kappa_after": joined["after_kappa"]}
 
 
@@ -138,13 +158,24 @@ def uplift(golden: list, before: list, after: list, used=()) -> dict:
 
 def _verdicts(path: str, args) -> list:
     rows = load_verdicts(path, args.map)
+    named = [c for c in ("judge", "examinee", "run") if any(as_id(r.get(c)) for r in rows)]
     for n, r in enumerate(rows, 1):
-        if r.get("item_id") is None or r.get("verdict") is None:
-            raise ValueError(f"{path} row {n}: needs item_id and verdict; it has {list(r)}")
-        r["item_id"], r["verdict"] = str(r["item_id"]), as_binary(r["verdict"], args.threshold)
-    judges = sorted({str(r.get("judge")) for r in rows if r.get("judge") is not None})
+        r["verdict"] = as_binary(r.get("verdict"), args.threshold)
+        for c in ["item_id"] + named:
+            r[c] = as_id(r.get(c))
+        blank = [c for c in ["item_id", "verdict"] + named if r[c] is None]
+        if blank:
+            raise ValueError(f"{path} row {n}: no {blank[0]}. A row without one can't be left out quietly: give it one, "
+                             "or take the row out")
+    seen = collections.Counter((r["item_id"], *(r[c] for c in named)) for r in rows)
+    twice = [k for k, n in seen.items() if n > 1]
+    if twice:
+        raise ValueError(f"{path}: {len(twice)} item(s) are there more than once, e.g. {twice[0][0]!r}, with nothing to "
+                         "tell the rows apart. Add an examinee column if several systems answered, or a run column if one "
+                         "answered several times")
+    judges = sorted({r["judge"] for r in rows if "judge" in named})
     if args.judge:
-        rows = [r for r in rows if str(r.get("judge")) == args.judge]
+        rows = [r for r in rows if r.get("judge") == args.judge]
         if not rows:
             raise ValueError(f"{path} has no judge {args.judge!r}; it has {judges}")
     elif len(judges) > 1:
@@ -153,14 +184,16 @@ def _verdicts(path: str, args) -> list:
 
 
 def _pick(args, say) -> int:
+    if args.n < 2:
+        raise ValueError("--n must be at least 2: some of what the judge passed and some of what it failed")
     rows = _verdicts(args.verdicts, args)
     show = [c.strip() for c in args.show.split(",") if c.strip()] if args.show else []
     absent = [c for c in show if not any(c in r for r in rows)]
     if absent:
         raise ValueError(f"--show: no column {absent}; there are {sorted({k for r in rows for k in r})}")
     chosen = pick(rows, args.n, args.seed)
-    systems = len({r.get("examinee") for r in rows}) > 1
-    columns = ["item_id"] + (["examinee"] if systems else []) + show + [BLANK]
+    several = [c for c in ("examinee", "run") if len({r.get(c) for r in rows}) > 1]
+    columns = ["item_id"] + several + [c for c in show if c not in several] + [BLANK]
     with open(args.out, "w", encoding="utf-8-sig", newline="") as f:       # the mark tells Excel it is UTF-8
         out = csv.DictWriter(f, columns, extrasaction="ignore")
         out.writeheader()
@@ -172,8 +205,8 @@ def _pick(args, say) -> int:
 
 
 def _truth(args, say) -> int:
+    gates, results = Gates({"--floor": args.floor}, args.monitor), {"rates": {}}
     df = attach_labels(_verdicts(args.verdicts, args), load_rows(args.labels))
-    gates, results = Gates(args.monitor), {"rates": {}}
     if "examinee" not in df.columns:
         df["examinee"] = "all items"
     for name, g in df.groupby("examinee"):
@@ -185,39 +218,37 @@ def _truth(args, say) -> int:
             n, key = r[f"labeled_{side}"], f"good_among_{side}"
             say(f"  {words}   " + (f"{r[key]:.1%}   [{r[key + '_low']:.1%}, {r[key + '_high']:.1%}]   {n} checked"
                                    if n else "nobody checked, so it could be anything from 0% to 100%"))
-        gates.add("true pass rate", name, r["truly"], r["truly_low"], r["truly_high"], args.floor, "floor",
+        gates.add("true pass rate", name, r["truly"], r["truly_low"], r["truly_high"], "--floor", "floor",
                   n=r["n_labeled"], unit="labels")
         gates.add("pass rate the judge reports", name, r["judge_says"], r["says_low"], r["says_high"], None, "floor",
                   n=r["n"])
-    return _finish(args, gates, results, say)
+    return gates.close(results, say, args.json)
 
 
 def _uplift(args, say) -> int:
-    used = [str(r.get("item_id")) for r in load_rows(args.used)] if args.used else ()
+    if args.enough is not None and args.margin is None:
+        raise ValueError("--enough needs --margin: the uplift to prove when the agreement was not enough before")
+    used = [as_id(r.get("item_id")) for r in load_rows(args.used)] if args.used else ()
+    if None in used:
+        raise ValueError(f"{args.used}: {used.count(None)} row(s) have no item_id, so nothing shows that the golden items "
+                         "are held out")
+    gates = Gates({"--margin": args.margin, "--enough": args.enough}, args.monitor)
     r = uplift(load_rows(args.golden), _verdicts(args.before, args), _verdicts(args.after, args), used)
-    gates = Gates(args.monitor)
     say(f"{r['n']} held-out items" + (f", none of them among the {len(used)} used in the rewrite" if used else ""))
     say(f"  matches the golden answer   before {r['old']:.1%}   after {r['new']:.1%}   change {r['change']:+.1%} "
         f"[{r['low']:+.1%}, {r['high']:+.1%}]")
     say(f"  {r['wins']} items put right, {r['losses']} now wrong   exact p = {r['p']:.4f}")
     say(f"  kappa   before {r['kappa_before']:.3f}   after {r['kappa_after']:.3f}")
-    enough = args.enough is not None and r["before_low"] >= args.enough
-    if enough:
-        say(f"  it already agreed with the golden set at {args.enough:.0%} or better before, so no uplift is needed")
-    gates.add("uplift on held-out items", args.judge or "judge", r["change"], r["low"], r["high"],
-              None if enough else args.margin, "floor", n=r["n"], p=r["p"], signed=True)
-    return _finish(args, gates, {"uplift": r, "already_enough": enough}, say)
-
-
-def _finish(args, gates, results, say) -> int:
-    results["readings"] = gates.readings
-    if gates.gated:
-        results["gates"] = gates.report()
-        gates.show(say)
-    if args.json:
-        write_json(args.json, results)
-        say(f"\nWrote {args.json}")
-    return gates.exit_code()
+    enough, who = args.enough is not None and r["before_low"] >= args.enough, args.judge or "judge"
+    if enough:                              # one of the two limits decides, and the other is let go
+        say(f"  it already agreed with the golden set at {args.enough:.0%} or better before, so no uplift is needed;\n"
+            "  after the fix it must still do so")
+    gates.limits.pop("--margin" if enough else "--enough", None)
+    gates.add("agreement before the fix", who, r["old"], r["before_low"], r["before_high"], "--enough", "floor", n=r["n"])
+    gates.add("agreement after the fix", who, r["new"], r["after_low"], r["after_high"], "--enough", "floor", n=r["n"])
+    gates.add("uplift on held-out items", who, r["change"], r["low"], r["high"], "--margin", "floor", n=r["n"], p=r["p"],
+              signed=True)
+    return gates.close({"uplift": r, "already_enough": enough}, say, args.json)
 
 
 @guarded
@@ -248,7 +279,8 @@ def main(argv=None) -> int:
     c.add_argument("--after", required=True, metavar="FILE")
     c.add_argument("--used", metavar="FILE", help="the items that were used in the rewrite, to prove these were not")
     c.add_argument("--margin", type=float, metavar="M", help="the uplift that has to be proven, e.g. 0.05")
-    c.add_argument("--enough", type=float, metavar="RATE", help="agreement above which no uplift is needed")
+    c.add_argument("--enough", type=float, metavar="RATE",
+                   help="agreement before the fix at which no uplift is needed, as long as it is still there after")
     args = p.parse_args(argv)
     say = (lambda *a, **k: None) if args.quiet else print
     return {"pick": _pick, "truth": _truth, "uplift": _uplift}[args.command](args, say)

@@ -23,7 +23,9 @@ import json
 import math
 import os
 import re
+import subprocess
 import sys
+import tempfile
 
 VERSION = "2.0.0"
 EXIT_OK, EXIT_FAIL, EXIT_BAD_INPUT = 0, 1, 2
@@ -36,6 +38,7 @@ NO = {"0", "0.0", "false", "fail", "failed", "no", "n", "incorrect", "failure", 
 # --------------------------------------------------------------------------
 
 _read = {}                      # every file this run has read, with its fingerprint
+_NOTE = "EVAL_VERDICT_FILE"     # where a command in a process of its own leaves its verdict
 
 
 def read_text(path: str) -> str:
@@ -44,7 +47,7 @@ def read_text(path: str) -> str:
         raise ValueError(f"no such file: {path}")
     with open(path, "rb") as f:
         raw = f.read()
-    _read[os.path.basename(path)] = hashlib.sha256(raw).hexdigest()
+    _read[os.path.abspath(path)] = hashlib.sha256(raw).hexdigest()
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -56,7 +59,15 @@ def load_rows(path: str) -> list:
     kind, text = os.path.splitext(path)[1].lower(), read_text(path)
     if kind in (".csv", ".tsv"):
         reader = csv.DictReader(io.StringIO(text, newline=""), delimiter="\t" if kind == ".tsv" else ",")
-        rows = [{k: v for k, v in r.items() if k is not None and v not in (None, "")} for r in reader]
+        names, rows = reader.fieldnames or [], []
+        twice = sorted({c for c in names if c and names.count(c) > 1})
+        if twice:
+            raise ValueError(f"{path}: two columns are called {twice[0]!r}")
+        for r in reader:
+            if r.get(None):                     # a comma that lost its quotes: every cell after it is shifted
+                raise ValueError(f"{path} line {reader.line_num}: {len(names) + len(r[None])} cells under "
+                                 f"{len(names)} column names")
+            rows.append({k: v for k, v in r.items() if v not in (None, "")})
         rows = [r for r in rows if r]
     elif kind == ".json":
         rows = _parse(text, path, None)
@@ -81,6 +92,17 @@ def _parse(text: str, path: str, line):
     except json.JSONDecodeError as exc:
         where = f"{path} line {line}" if line else path
         raise ValueError(f"{where}: not JSON ({exc.msg})") from None
+
+
+def as_id(value):
+    """An id as text, or None if blank: 7 in one file, 7.0 from a spreadsheet and "7" are one item."""
+    if isinstance(value, (dict, list)):
+        raise ValueError(f"an id must be text or a number, got {str(value)[:60]}")
+    if value is None or value != value:
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    return str(value).strip() or None
 
 
 def as_binary(value, threshold: float = None):
@@ -146,17 +168,30 @@ def to_settle(value, low, high, limit, kind: str, n) -> int:
 
 
 class Gates:
-    """Collects readings. The ones with a limit decide the exit code."""
+    """Collects readings. The ones with a limit decide the exit code.
 
-    def __init__(self, monitor: bool = False):
-        self.monitor, self.readings = monitor, []
+    `limits` is what the user asked for, by option: {"--fail-drift": 0.10}. A reading names the
+    option it answers to. An option that no reading answered was asked for and never checked,
+    and that is an error."""
 
-    def add(self, check: str, subject: str, value, low, high, limit=None, kind: str = "within",
+    def __init__(self, limits: dict = None, monitor: bool = False):
+        self.limits = {flag: limit for flag, limit in (limits or {}).items() if limit is not None}
+        for flag, limit in self.limits.items():
+            if not 0 <= limit <= 1:
+                raise ValueError(f"{flag} {limit:g}: a limit lies between 0 and 1, so ten percent is 0.10")
+        self.monitor, self.readings, self.answered = monitor, [], set()
+
+    def add(self, check: str, subject: str, value, low, high, gate: str = None, kind: str = "within",
             n: int = None, unit: str = "items", p: float = None, note: str = "", why: str = "",
-            signed: bool = None) -> dict:
+            signed: bool = None, margin: bool = False) -> dict:
         """One reading. `n` is the number of independent units behind it and `unit` names them.
         `note` is a detail to print when it is blocked, `why` the reason when there was nothing
-        to measure. A signed reading is a difference, printed with its plus or minus."""
+        to measure. A signed reading is a difference, printed with its plus or minus. With
+        `margin` the limit says how far below zero is still fine."""
+        limit = self.limits.get(gate)
+        self.answered.add(gate)
+        if margin and limit is not None:
+            limit = -limit or 0.0
         n = None if n is None else int(n)
         r = {"check": check, "subject": str(subject), "value": value, "low": low, "high": high,
              "limit": limit, "kind": kind, "n": n, "unit": unit, "p": p,
@@ -170,12 +205,12 @@ class Gates:
         self.readings.append(r)
         return r
 
-    def count(self, check: str, subject: str, hits: int, n: int, limit=None, unit: str = "runs",
+    def count(self, check: str, subject: str, hits: int, n: int, gate: str = None, unit: str = "runs",
               note: str = "") -> dict:
         """A plain fact about these rows, such as how many runs called a forbidden tool. It has
         no interval because it makes no claim about rows not seen."""
         share = hits / n if n else float("nan")
-        return self.add(check, subject, share, share, share, limit, "ceiling", n, unit, note=note)
+        return self.add(check, subject, share, share, share, gate, "ceiling", n, unit, note=note)
 
     @staticmethod
     def _proven(r: dict) -> bool:
@@ -195,19 +230,22 @@ class Gates:
     def failures(self) -> list:
         return [describe(r) for r in self.gated if r["fails"]]
 
-    def report(self) -> dict:
-        return {"mode": "monitor" if self.monitor else "certify", "passed": not self.failures,
-                "failures": self.failures}
-
-    def exit_code(self) -> int:
+    def close(self, results: dict, say, path: str = None) -> int:
+        """Print the gates, write the report, and return the exit code."""
+        unanswered = [flag for flag in self.limits if flag not in self.answered]
+        if unanswered:
+            raise ValueError(f"{', '.join(unanswered)}: the data has nothing to check that on")
+        results["readings"] = self.readings
+        if self.gated:
+            results["gates"] = {"mode": "monitor" if self.monitor else "certify", "passed": not self.failures,
+                                "failures": self.failures}
+            say(f"\n[{'FAIL' if self.failures else 'PASS'}] gates")
+            for r in self.gated:
+                say(f"  {'x' if r['fails'] else 'ok':<3}{describe(r)}")
+        if path:
+            write_json(path, results)
+            say(f"\nWrote {path}")
         return EXIT_FAIL if self.failures else EXIT_OK
-
-    def show(self, say) -> None:
-        if not self.gated:
-            return
-        say(f"\n[{'FAIL' if self.failures else 'PASS'}] gates")
-        for r in self.gated:
-            say(f"  {'x' if r['fails'] else 'ok':<3}{describe(r)}")
 
 
 def is_count(r: dict) -> bool:
@@ -257,26 +295,75 @@ def json_safe(x):
     return None if isinstance(x, float) and not math.isfinite(x) else x
 
 
+def fingerprints(read: dict) -> dict:
+    """{name: sha256}. A file goes by its own name, or by as much of its path as it takes to tell
+    it from another one: old/results.json and new/results.json."""
+    parts = {path: path.replace("\\", "/").split("/") for path in read}
+    out = {}
+    for path, mine in parts.items():
+        k = next(k for k in range(1, len(mine) + 1) if sum(p[-k:] == mine[-k:] for p in parts.values()) == 1)
+        out["/".join(mine[-k:])] = read[path]
+    return dict(sorted(out.items()))
+
+
 def write_json(path: str, results: dict) -> None:
     """The report, with the version and a fingerprint of every file it was computed from, so
     that anyone can check they hold the same data. No clock: the same input gives the same
     report, byte for byte."""
-    made = {"tool": "llm-eval-harness", "version": VERSION, "inputs": dict(sorted(_read.items()))}
+    made = {"tool": "llm-eval-harness", "version": VERSION, "inputs": fingerprints(_read)}
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump(json_safe({**results, "made_by": made}), f, indent=2, ensure_ascii=False)
 
 
+def run_apart(script: str, argv):
+    """Run this command again in a process of its own and believe only the verdict it wrote down:
+    its exit code, or None in that process, where the work is to be done. For a command that
+    runs code from outside, such as a grader. Whatever that code does, os._exit(0) included, a
+    run that didn't finish is a 2."""
+    if run_apart.inside:
+        return None
+    argv = sys.argv[1:] if argv is None else argv
+    sys.stdout.flush()
+    with tempfile.TemporaryDirectory() as tmp:
+        note = os.path.join(tmp, "verdict")
+        subprocess.run([sys.executable, os.path.abspath(script), *map(str, argv)],
+                       env=dict(os.environ, PYTHONIOENCODING="utf-8", **{_NOTE: note}))
+        try:
+            with open(note, encoding="utf-8") as f:
+                return int(f.read())
+        except (OSError, ValueError):
+            raise ValueError("the run was ended before it finished, by the grader or by something it ran") from None
+
+
+run_apart.inside = False
+
+
 def guarded(main):
     """Any error is exit 2. Python's own code for a crash is 1, which a build would read as
-    "the gate failed", and a gate that never ran has said nothing."""
+    "the gate failed", and a gate that never ran has said nothing. The same goes for an exit(0)
+    that came from anywhere but --help."""
     @functools.wraps(main)
     def run(argv=None) -> int:
         _read.clear()
+        note = os.environ.pop(_NOTE, None)
+        run_apart.inside = note is not None
+        given, code = sys.argv[1:] if argv is None else list(map(str, argv)), EXIT_BAD_INPUT
         try:
-            return main(argv)
+            code = main(argv)
         except (ValueError, OSError) as exc:
             print(f"error: {exc}", file=sys.stderr)
+        except SystemExit as exc:                       # argparse: --help is 0, a bad option 2
+            if exc.code != EXIT_BAD_INPUT and not {"-h", "--help"} & set(given):
+                print(f"error: something called exit({exc.code}) before the gates were read", file=sys.stderr)
+            elif note is None:
+                raise
+            else:
+                code = exc.code or EXIT_OK
         except Exception as exc:                        # noqa: BLE001
             print(f"error: unexpected {type(exc).__name__}: {exc}", file=sys.stderr)
-        return EXIT_BAD_INPUT
+        if note:
+            sys.stdout.flush()
+            with open(note, "w", encoding="utf-8") as f:
+                f.write(str(code))
+        return code
     return run

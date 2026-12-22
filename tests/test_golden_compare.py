@@ -167,7 +167,10 @@ def test_uplift(tmp_path):
     assert ran(golden.main, *args, "--margin", 0.19) == 1                   # 0.20 seen, 0.19 not proven
     swapped = ["uplift", "--golden", gold, "--before", after, "--after", before, "--margin", 0.05]
     assert ran(golden.main, *swapped) == 1
-    assert ran(golden.main, *swapped, "--enough", 0.90) == 0                # 95% to begin with: no uplift needed
+    assert ran(golden.main, *swapped, "--enough", 0.90) == 1                # 95% before, 75% after: enough is gone
+    steady = ["uplift", "--golden", gold, "--before", after, "--after", after, "--margin", 0.05]
+    assert ran(golden.main, *steady) == 1 and ran(golden.main, *steady, "--enough", 0.90) == 0
+    assert ran(golden.main, *steady[:-2], "--enough", 0.90) == 2            # and if it had not been enough?
 
 
 def test_an_item_used_in_the_rewrite_is_not_held_out(tmp_path):
@@ -177,6 +180,19 @@ def test_an_item_used_in_the_rewrite_is_not_held_out(tmp_path):
     clean = table(tmp_path / "c.csv", [dict(item_id="q99")])
     args = ["uplift", "--golden", gold, "--before", same, "--after", same, "--used"]
     assert ran(golden.main, *args, used) == 2 and ran(golden.main, *args, clean) == 0
+
+
+def test_a_label_belongs_to_the_run_it_was_made_on(tmp_path):
+    rows = [dict(item_id=f"q{i}", run=k, verdict=int((i + k) % 2 == 0)) for i in range(30) for k in (1, 2)]
+    verdicts, picked, out = table(tmp_path / "v.csv", rows), tmp_path / "l.csv", tmp_path / "o.json"
+    assert ran(golden.main, "pick", "--verdicts", verdicts, "--n", 30, "--out", picked) == 0
+    with open(picked, encoding="utf-8-sig", newline="") as f:
+        asked = list(csv.DictReader(f))
+    assert "run" in asked[0]
+    table(picked, [dict(r, truth=int((int(r["item_id"][1:]) + int(r["run"])) % 2 == 0)) for r in asked])
+    assert ran(golden.main, "truth", "--verdicts", verdicts, "--labels", picked, "--json", out) == 0
+    r = read(out)["rates"]["all items"]
+    assert r["n"] == 60 and r["n_labeled"] == 30 and r["good_among_passed"] == 1 and r["good_among_failed"] == 0
 
 
 def test_several_judges_need_a_choice(tmp_path):

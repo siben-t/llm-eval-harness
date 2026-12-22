@@ -137,6 +137,19 @@ def coverage(runs: int = 1500) -> None:
             t.add(better - worse, low, high, (d.mean() - half, d.mean() + half))
         t.show("old against new", f"{items} items, {better:.0%} better, {worse:.0%} worse")
 
+    # the usual way: the t interval again, on graded scores with a rare collapse in them
+    for items in (60, 200):
+        t, m = Tally(), Tally()
+        for _ in range(runs):
+            fell = rng.random(items) < 0.05
+            for tally, ci, x, truth in ((t, paired_ci, np.where(fell, -1.0, 0.01), 0.95 * 0.01 - 0.05),
+                                        (m, mean_ci, np.where(fell, 0.0, 0.95), 0.95 * 0.95)):
+                _, low, high = ci(x)
+                half = t_95(items - 1) * x.std(ddof=1) / items ** 0.5
+                tally.add(truth, low, high, (x.mean() - half, x.mean() + half))
+        t.show("old against new, graded", f"{items} items, 5% collapse and the rest gain 0.01")
+        m.show("a mean score", f"{items} tasks, 5% score 0 and the rest 0.95")
+
     # the usual way: the judge's own pass rate, with its interval
     judges = ((1000, 60, 0.74, 0.45, 0.05), (5000, 200, 0.90, 0.60, 0.03), (1000, 60, 0.50, 0.10, 0.10))
     for items, labels, good, fpr, fnr in judges:

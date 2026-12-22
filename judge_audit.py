@@ -46,15 +46,14 @@ Exit 0 if every gated reading is verified; 1 if any isn't; 2 if a check could no
 """
 
 import argparse
-import math
 import sys
 
 import numpy as np
 import pandas as pd
 
 from adapters import load_verdicts
-from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, guarded, json_safe,  # noqa: F401
-                    load_rows, natural, write_json)
+from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, as_id, guarded, json_safe,  # noqa: F401
+                    load_rows, natural)
 from stats import (NAN, change, combine, difference, error_rates, mean_ci, paired_ci, rate, trend_p,  # noqa: F401
                    true_rate_ci, two_proportion_z, wilson_ci)
 
@@ -82,19 +81,25 @@ def load_binary(path: str, mapping=None, labels: str = None) -> pd.DataFrame:
 PAIRWISE_COLS = ["pair_id", "judge", "order", "first_model", "second_model",
                  "verdict"]
 BINARY_COLS = ["item_id", "judge", "examinee", "verdict"]
+NAMES = ("pair_id", "item_id", "judge", "examinee", "first_model", "second_model", "run", "batch")
 
 
-def _need(df: pd.DataFrame, columns: list, what: str) -> None:
+def _need(df: pd.DataFrame, columns: list, what: str) -> pd.DataFrame:
+    """The data with every name and id as text, so that item 0 and item "0" are one. A blank cell
+    is an error, also in a run or batch column: its row would drop out of the check unseen."""
     missing = [c for c in columns if c not in df.columns]
     if missing:
         raise ValueError(f"{what} data missing columns: {missing}; it has {list(df.columns)}")
-    blank = [c for c in columns if df[c].isna().any()]
+    df = df.assign(**{c: [as_id(v) for v in df[c]] for c in NAMES if c in df.columns})
+    empty = df.isna() | (df.astype(str).apply(lambda c: c.str.strip()) == "")
+    blank = [c for c in df.columns if c in (*columns, *NAMES) and empty[c].any()]
     if blank:
         raise ValueError(f"{what} data has blank cells in {blank}")
+    return df
 
 
 def validate_pairwise(df: pd.DataFrame) -> pd.DataFrame:
-    _need(df, PAIRWISE_COLS, "pairwise")
+    df = _need(df, PAIRWISE_COLS, "pairwise")
     df = df.assign(verdict=df["verdict"].astype(str).str.strip().str.lower(),
                    order=df["order"].astype(str).str.strip())
     bad = set(df["verdict"]) - {"first", "second", "tie"}
@@ -126,7 +131,7 @@ def validate_pairwise(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def validate_binary(df: pd.DataFrame, threshold: float = None) -> pd.DataFrame:
-    _need(df, BINARY_COLS, "binary")
+    df = _need(df, BINARY_COLS, "binary")
     df = df.assign(verdict=[as_binary(v, threshold) for v in df["verdict"]])
     if "truth" in df.columns:
         df["truth"] = pd.array([as_binary(v) for v in df["truth"]], dtype="float64")
@@ -570,37 +575,28 @@ def main(argv=None) -> int:
     if not args.pairwise and not args.binary:
         raise ValueError("give --pairwise and/or --binary")
     say = (lambda *a, **k: None) if args.quiet else print
-    results, gates, own = {}, Gates(args.monitor), _parse_own(args.own)
-    say("=" * 66)
-    say("JUDGE AUDIT")
-    say("=" * 66)
-
-    # a gate that was asked for and has no data to run on is an error, not a pass
+    results, own = {}, _parse_own(args.own)
     pairs = {"--fail-position-bias": args.fail_position_bias, "--fail-flip-rate": args.fail_flip_rate,
              "--fail-beta": args.fail_beta}
     singles = {"--fail-fpr": args.fail_fpr, "--fail-fnr": args.fail_fnr, "--fail-leniency": args.fail_leniency,
                "--fail-drift": args.fail_drift, "--fail-repeat-under": args.fail_repeat_under,
                "--true-rate-floor": args.true_rate_floor}
+    gates = Gates({**pairs, **singles}, args.monitor)
     for flags, given, name in ((pairs, args.pairwise, "--pairwise"), (singles, args.binary, "--binary")):
-        for flag, value in flags.items():
-            if value is not None and not given:
+        for flag in flags:
+            if flag in gates.limits and not given:
                 raise ValueError(f"{flag} needs {name} data")
     if args.fail_beta is not None and not own:
         raise ValueError("--fail-beta needs --own judge=model")
-
+    say("=" * 66)
+    say("JUDGE AUDIT")
+    say("=" * 66)
     if args.pairwise:
         _audit_pairs(validate_pairwise(load_jsonl(args.pairwise)), own, args, gates, results, say)
     if args.binary:
-        _audit_verdicts(validate_binary(load_binary(args.binary, args.map, args.labels), args.threshold), args, gates, results, say)
-
-    results["readings"] = gates.readings
-    if gates.gated:
-        results["gates"] = gates.report()
-        gates.show(say)
-    if args.json:
-        write_json(args.json, results)
-        say(f"\nWrote {args.json}")
-    return gates.exit_code()
+        verdicts = validate_binary(load_binary(args.binary, args.map, args.labels), args.threshold)
+        _audit_verdicts(verdicts, gates, results, say)
+    return gates.close(results, say, args.json)
 
 
 def _audit_pairs(pw, own, args, gates, results, say) -> None:
@@ -611,9 +607,9 @@ def _audit_pairs(pw, own, args, gates, results, say) -> None:
     for j, r in pos.iterrows():
         nothing = "it called every pair a tie" if r["tie_rate"] == 1 else ""
         gates.add("position bias", j, r["position_bias"], r["bias_ci_low"], r["bias_ci_high"],
-                  args.fail_position_bias, n=r["n_pairs"], unit="pairs", why=nothing)
+                  "--fail-position-bias", n=r["n_pairs"], unit="pairs", why=nothing)
         gates.add("flip rate", j, r["flip_rate"], r["flip_ci_low"], r["flip_ci_high"],
-                  args.fail_flip_rate, "ceiling", n=r["n_pairs"], unit="pairs", why=nothing)
+                  "--fail-flip-rate", "ceiling", n=r["n_pairs"], unit="pairs", why=nothing)
     if own:
         sp = results["self_preference"] = self_preference(pw, own, epsilon=args.epsilon)
         say(f"\nSelf-preference  (beta = PIR - null-PIR on pairs within {args.epsilon} quality)")
@@ -622,20 +618,20 @@ def _audit_pairs(pw, own, args, gates, results, say) -> None:
         for j, r in sp.iterrows():
             if j in own:
                 gates.add("self-preference", j, r["beta"], r["beta_ci_low"], r["beta_ci_high"],
-                          args.fail_beta, n=r["n_own_pairs"], unit="pairs", why="it needs near-equal pairs where its own response is the better one and others "
-                               "where it is the worse one")
+                          "--fail-beta", n=r["n_own_pairs"], unit="pairs",
+                          why="it needs near-equal pairs where its own response is the better one and others where it is "
+                              "the worse one")
 
 
-def _audit_verdicts(bn, args, gates, results, say) -> None:
+def _audit_verdicts(bn, gates, results, say) -> None:
     labeled = "truth" in bn.columns and bn["truth"].notna().any()
-    need_truth = [f for f, v in (("--fail-fpr", args.fail_fpr), ("--fail-fnr", args.fail_fnr),
-                                 ("--fail-leniency", args.fail_leniency), ("--fail-drift", args.fail_drift),
-                                 ("--true-rate-floor", args.true_rate_floor)) if v is not None]
+    need_truth = [f for f in ("--fail-fpr", "--fail-fnr", "--fail-leniency", "--fail-drift", "--true-rate-floor")
+                  if f in gates.limits]
     if need_truth and not labeled:
-        raise ValueError(f"{', '.join(need_truth)} need a truth column with human labels in it")
-    if args.fail_drift is not None and "batch" not in bn.columns:
-        raise ValueError("--fail-drift needs a batch column")
-    if args.fail_repeat_under is not None and "run" not in bn.columns:
+        raise ValueError(f"{', '.join(need_truth)}: that needs a truth column with human labels in it, or --labels")
+    if "--fail-drift" in gates.limits and ("batch" not in bn.columns or bn["batch"].nunique() < 2):
+        raise ValueError("--fail-drift needs a batch column with at least two batches in it")
+    if "--fail-repeat-under" in gates.limits and "run" not in bn.columns:
         raise ValueError("--fail-repeat-under needs a run column")
 
     if "run" in bn.columns:
@@ -643,10 +639,10 @@ def _audit_verdicts(bn, args, gates, results, say) -> None:
         say("\nRepeatability  (two runs on the same item give the same verdict)")
         say(again.round(3).to_string())
         for j, r in again.iterrows():
-            gates.add("repeats itself", j, r["same_verdict"], r["low"], r["high"], args.fail_repeat_under,
+            gates.add("repeats itself", j, r["same_verdict"], r["low"], r["high"], "--fail-repeat-under",
                       "floor", n=r["n_items"], why="no item was judged twice")
     if labeled:
-        _against_truth(bn, args, gates, results, say)
+        _against_truth(bn, gates, results, say)
     if bn["judge"].nunique() < 3:
         say("\n(error rates without truth need three judges: skipped)")
         return
@@ -663,16 +659,17 @@ def _audit_verdicts(bn, args, gates, results, say) -> None:
     results["label_free_vs_truth"] = comp
     say(f"\nLabel-free error rates (Dawid-Skene) vs truth{slow}")
     say(comp.round(3).to_string())
-    shared = results["shared_errors"] = shared_errors(bn)
-    say("\nShared mistakes  (lift 1 = the judges err independently, as Dawid-Skene assumes)")
-    say(shared.round(3).to_string())
+    if bn["judge"].nunique() <= 30:                         # a table of pairs, and beyond that nobody reads it
+        shared = results["shared_errors"] = shared_errors(bn)
+        say("\nShared mistakes  (lift 1 = the judges err independently, as Dawid-Skene assumes)")
+        say(shared.round(3).to_string())
     ens = results["ensemble"] = ensemble_accuracy(bn, posterior)
     say(f"\nEnsemble accuracy: majority {ens['majority_vote']:.3f}, "
         f"Dawid-Skene weighted {ens['dawid_skene_vote']:.3f}, "
         f"best single judge {ens['best_single_judge']:.3f}")
 
 
-def _against_truth(bn, args, gates, results, say) -> None:
+def _against_truth(bn, gates, results, say) -> None:
     unlabeled = int(bn["truth"].isna().sum())
     if unlabeled:
         say(f"\n{len(bn) - unlabeled} of {len(bn)} verdicts have a human label. The rest are counted through them, which "
@@ -683,9 +680,9 @@ def _against_truth(bn, args, gates, results, say) -> None:
     say(db[["n", "FPR", "FPR_ci_low", "FPR_ci_high", "FNR", "directional_bias", "bias_ci_low",
             "bias_ci_high"]].round(3).to_string())
     for j, r in db.iterrows():
-        gates.add("wrong answers passed", j, r["FPR"], r["FPR_ci_low"], r["FPR_ci_high"], args.fail_fpr,
+        gates.add("wrong answers passed", j, r["FPR"], r["FPR_ci_low"], r["FPR_ci_high"], "--fail-fpr",
                   "ceiling", n=r["fp"] + r["tn"], unit="wrong answers", why="no wrong answer is labeled")
-        gates.add("right answers failed", j, r["FNR"], r["FNR_ci_low"], r["FNR_ci_high"], args.fail_fnr,
+        gates.add("right answers failed", j, r["FNR"], r["FNR_ci_low"], r["FNR_ci_high"], "--fail-fnr",
                   "ceiling", n=r["fn"] + r["tp"], unit="right answers", why="no right answer is labeled")
 
     tr = results["true_pass_rate"] = true_pass_rate(bn).reset_index()
@@ -694,7 +691,7 @@ def _against_truth(bn, args, gates, results, say) -> None:
         .round(3).to_string(index=False))
     for r in tr.to_dict("records"):
         gates.add("true pass rate", f"{r['examinee']}, by {r['judge']}", r["truly"], r["truly_low"],
-                  r["truly_high"], args.true_rate_floor, "floor", n=r["n_labeled"], unit="labels")
+                  r["truly_high"], "--true-rate-floor", "floor", n=r["n_labeled"], unit="labels")
 
     cl = results["capability_leniency"] = capability_leniency(bn)
     if bn["examinee"].nunique() > 1:
@@ -705,7 +702,8 @@ def _against_truth(bn, args, gates, results, say) -> None:
     for j, r in cl.iterrows():
         if j != "ALL":
             gates.add("leniency to the strongest", j, r["strong_minus_weak"], r["gap_ci_low"], r["gap_ci_high"],
-                      args.fail_leniency, n=r["gap_n"], unit="wrong answers", p=r["gap_p_value"], why="it needs two examinees with wrong answers")
+                      "--fail-leniency", n=r["gap_n"], unit="wrong answers", p=r["gap_p_value"],
+                      why="it needs two examinees with wrong answers")
 
     if "batch" in bn.columns and bn["batch"].nunique() > 1:
         dr = results["drift"] = drift(bn)
@@ -717,7 +715,7 @@ def _against_truth(bn, args, gates, results, say) -> None:
                     f"{r[name + '_change_high']:+.3f}], p={r[name + '_p_value']:.4f}, "
                     f"trend p={r[name + '_trend_p']:.4f})")
                 gates.add(f"drift in {words}", j, r[f"{name}_change"], r[f"{name}_change_low"],
-                          r[f"{name}_change_high"], args.fail_drift, n=r[f"{name}_n"],
+                          r[f"{name}_change_high"], "--fail-drift", n=r[f"{name}_n"],
                           unit="wrong answers" if name == "FPR" else "right answers", p=r[f"{name}_p_value"],
                           why="a batch has no such labeled answer")
 

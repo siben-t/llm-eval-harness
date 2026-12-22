@@ -369,8 +369,8 @@
   },
   "drift": {
     "judge_alpha": {
-      "first_batch": 1,
-      "last_batch": 5,
+      "first_batch": "1",
+      "last_batch": "5",
       "FPR_n": 214,
       "FPR_by_batch": {
         "1": 0.0952,
@@ -403,8 +403,8 @@
       "FNR_trend_p": 0.18868257230436958
     },
     "judge_beta": {
-      "first_batch": 1,
-      "last_batch": 5,
+      "first_batch": "1",
+      "last_batch": "5",
       "FPR_n": 214,
       "FPR_by_batch": {
         "1": 0.1143,
@@ -437,8 +437,8 @@
       "FNR_trend_p": 0.6244017279210642
     },
     "judge_gamma": {
-      "first_batch": 1,
-      "last_batch": 5,
+      "first_batch": "1",
+      "last_batch": "5",
       "FPR_n": 214,
       "FPR_by_batch": {
         "1": 0.1238,

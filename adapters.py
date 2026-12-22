@@ -29,7 +29,7 @@ import os
 import sys
 import xml.etree.ElementTree as ElementTree
 
-from common import EXIT_OK, NO, YES, guarded, json_safe, load_rows, read_text
+from common import EXIT_OK, NO, YES, as_id, guarded, json_safe, load_rows, read_text
 
 ID_COLUMNS = ("item_id", "example_id", "reference_example_id")
 INPUT_COLUMNS = ("input", "inputs", "vars", "question", "prompt")
@@ -215,9 +215,11 @@ def _table(path: str, mapping: dict) -> list:
 
 
 def _score_column(columns: list, path: str) -> str:
-    named = [c for c in SCORE_COLUMNS if c in columns]
-    grouped = [c for c in columns if c.startswith(SCORE_GROUPS)]
-    found = named[:1] if named else grouped
+    """The one score column. `score` wins over `passed`, which is that score against a line; any
+    other choice of two is the user's."""
+    found = [c for c in SCORE_COLUMNS if c in columns] + [c for c in columns if c.startswith(SCORE_GROUPS)]
+    if set(found) <= {"score", "passed", "pass", "success"} and "score" in found:
+        found = ["score"]
     if len(found) != 1:
         raise ValueError(f"{path}: {'several scores' if found else 'no score column'}. Say which with "
                          f"--map score=COLUMN. It has {found or columns}")
@@ -227,15 +229,14 @@ def _score_column(columns: list, path: str) -> str:
 def _identify(original: dict, flat: dict, columns: list, chosen):
     if chosen:
         value = original.get(chosen, flat.get(chosen))
-        return value if value is None or isinstance(value, str) else item_key(value) if isinstance(
-            value, (dict, list)) else str(value)
+        return item_key(value) if isinstance(value, (dict, list)) else as_id(value)
     for c in ID_COLUMNS:
-        if flat.get(c) is not None:
-            return str(flat[c])
+        if as_id(flat.get(c)):
+            return as_id(flat[c])
     given = {c: v for c, v in flat.items() if c.split(".")[0] in INPUT_COLUMNS and v is not None}
     if given:
         return item_key(given)
-    return next((str(flat[c]) for c in OTHER_IDS if flat.get(c) is not None), None)
+    return next((as_id(flat[c]) for c in OTHER_IDS if as_id(flat.get(c))), None)
 
 
 # --------------------------------------------------------------------------

@@ -95,8 +95,8 @@ from collections import Counter, defaultdict
 
 import pandas as pd
 
-from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, guarded,  # noqa: F401
-                    load_rows, read_text, write_json)
+from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, as_id, guarded,  # noqa: F401
+                    load_rows, read_text, run_apart)
 from stats import NAN, cohen_kappa, combine, kappa_ci, mean_ci  # noqa: F401
 
 ARG_TYPES = {"str": (str,), "int": (int,), "float": (int, float), "bool": (bool,),
@@ -143,8 +143,8 @@ def validate_tasks(rows: list, tools: dict) -> dict:
     for n, t in enumerate(rows, 1):
         if not isinstance(t, dict):
             raise ValueError(f"task row {n}: expected an object")
-        tid = t.get("task_id")
-        if not tid:
+        tid = as_id(t.get("task_id"))
+        if tid is None:
             raise ValueError(f"task row {n}: missing task_id")
         if tid in tasks:
             raise ValueError(f"duplicate task_id {tid!r}")
@@ -196,17 +196,18 @@ def execution_order(task: dict) -> list:
 
 
 def validate_trajectories(rows: list, tasks: dict) -> bool:
-    """Checks every row; returns whether grader verdicts are present."""
+    """Checks every row and turns its ids into text; returns whether grader verdicts are present."""
     seen, graded = set(), None
     for n, r in enumerate(rows, 1):
         if not isinstance(r, dict):
             raise ValueError(f"trajectory row {n}: expected an object")
+        r.update({key: as_id(r.get(key)) for key in ("agent", "task_id", "trial")})
         for key in ("agent", "task_id", "trial", "steps"):
-            if key not in r:
+            if r.get(key) is None:
                 raise ValueError(f"trajectory row {n}: missing {key!r}")
         if r["task_id"] not in tasks:
             raise ValueError(f"trajectory row {n}: unknown task_id {r['task_id']!r}")
-        ident = (str(r["agent"]), str(r["task_id"]), str(r["trial"]))
+        ident = (r["agent"], r["task_id"], r["trial"])
         if ident in seen:
             raise ValueError(f"trajectory row {n}: duplicate agent/task/trial {ident}")
         seen.add(ident)
@@ -522,13 +523,22 @@ def pass_hat_k(n: int, c: int, k: int) -> float:
     return math.comb(c, k) / math.comb(n, k)
 
 
-def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success") -> pd.DataFrame:
+def never_run(df: pd.DataFrame, tasks: dict) -> dict:
+    """{agent: the tasks it has no trajectory for}. The ones that go missing are often the runs
+    that hung or crashed."""
+    out = {agent: [t for t in tasks if t not in seen] for agent, seen in df.groupby("agent")["task_id"].agg(set).items()}
+    return {agent: absent for agent, absent in out.items() if absent}
+
+
+def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success", absent: dict = None) -> pd.DataFrame:
     """Per agent: the mean over tasks of pass@k and pass^k for each k, each with a 95%
-    interval (`_low`, `_high`) that treats the task as the unit."""
+    interval (`_low`, `_high`) that treats the task as the unit. `absent` is {agent: tasks to
+    count as never passed}."""
     out = []
     for agent, g in df.groupby("agent"):
         per_task = g.groupby("task_id")[column].agg(["size", "sum"])
-        rec = {"agent": agent, "tasks": len(per_task), "min_trials": int(per_task["size"].min())}
+        zeros = [0.0] * len((absent or {}).get(agent, []))
+        rec = {"agent": agent, "tasks": len(per_task) + len(zeros), "min_trials": int(per_task["size"].min())}
         for k in ks:
             if k > rec["min_trials"]:
                 short = per_task.index[per_task["size"] < k][0]
@@ -536,7 +546,7 @@ def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success") -
                                  f"{int(per_task.loc[short, 'size'])} on {short}")
             for name, estimate in ((f"pass@{k}", pass_at_k), (f"pass^{k}", pass_hat_k)):
                 rec[name], rec[f"{name}_low"], rec[f"{name}_high"] = mean_ci(
-                    [estimate(int(n), int(c), k) for n, c in per_task.values])
+                    [estimate(int(n), int(c), k) for n, c in per_task.values] + zeros)
         out.append(rec)
     return pd.DataFrame(out).set_index("agent")
 
@@ -687,7 +697,8 @@ def load_human_labels(path: str) -> pd.DataFrame:
     need = {"agent", "task_id", "trial", "human_success"}
     if not need <= set(lab.columns):
         raise ValueError(f"{path}: needs columns {sorted(need)}")
-    lab[["agent", "task_id", "trial"]] = lab[["agent", "task_id", "trial"]].astype(str)
+    for c in ("agent", "task_id", "trial"):
+        lab[c] = [as_id(v) for v in lab[c]]
     try:
         lab["human_success"] = [as_binary(v) for v in lab["human_success"]]
     except ValueError as exc:
@@ -803,11 +814,14 @@ def build_probes(task: dict, tasks: dict, examples: dict):
 
 
 def run_grader(grader, task: dict, steps: list) -> tuple:
-    """(passed, error). A grader that crashes on a degenerate transcript is a finding."""
+    """(passed, error). A grader that crashes on a degenerate transcript is a finding, and so is
+    one that ends the process."""
     try:
         verdict = grader(task, steps)
-    except Exception as exc:                    # noqa: BLE001 -- report, don't die
+    except (Exception, SystemExit) as exc:      # noqa: BLE001 -- report, don't die
         return None, f"{type(exc).__name__}: {exc}"
+    if hasattr(verdict, "item"):                # a numpy bool or number
+        verdict = verdict.item()
     if isinstance(verdict, bool):
         return verdict, None
     if isinstance(verdict, (int, float)):
@@ -863,8 +877,8 @@ def load_grader(spec: str):
         sys.path.insert(0, os.getcwd())
     try:
         module = importlib.import_module(module_name)
-    except ImportError as exc:
-        raise ValueError(f"--grader {spec!r}: cannot import {module_name} ({exc})") from None
+    except (Exception, SystemExit) as exc:      # noqa: BLE001 -- any failure to load it
+        raise ValueError(f"--grader {spec!r}: cannot import {module_name} ({type(exc).__name__}: {exc})") from None
     grader = getattr(module, func, None)
     if not callable(grader):
         raise ValueError(f"--grader {spec!r}: {module_name} has no callable {func!r}")
@@ -901,7 +915,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--grader", action="append", metavar="MODULE:FUNCTION",
                    help="a grader to probe with null-agent transcripts; repeatable")
     p.add_argument("--fail-probes", action="store_true",
-                   help="fail if a probed grader passes any probe, fails a control, or crashes")
+                   help="fail if a probed grader passes any probe, fails a control, crashes, or can't be probed on "
+                        "some task")
+    p.add_argument("--missing", choices=["error", "fail", "drop"], default="error",
+                   help="what to do with tasks that an agent never ran: stop (the default when there is a floor on "
+                        "pass^k or --fail-forbidden), count them as failed, or leave them out")
     p.add_argument("--monitor", action="store_true",
                    help="for a scheduled check: fail only on a proven fault, not on an unsettled one")
     p.add_argument("--json", metavar="PATH")
@@ -912,6 +930,10 @@ def _parser() -> argparse.ArgumentParser:
 @guarded
 def main(argv=None) -> int:
     args = _parser().parse_args(argv)
+    if args.grader:                             # it runs code from outside
+        code = run_apart(__file__, argv)
+        if code is not None:
+            return code
     say = (lambda *a, **k: None) if args.quiet else print
     if args.k and min(args.k) < 1:
         raise ValueError("--k values must be >= 1")
@@ -929,25 +951,27 @@ def main(argv=None) -> int:
         raise ValueError("--fail-kappa, --fail-false-pass and --fail-false-fail need graded_success "
                          "on the trajectories")
     df = score_all(tasks, tools, rows, args.loop_threshold)
-    gates = Gates(args.monitor)
-    results = {"n_trajectories": len(df), "n_tasks": df["task_id"].nunique()}
-    _show_agents(df, _ks(args, df, say), graded, args, gates, results, say)
+    gates = Gates({"--fail-pass-hat-k": args.fail_pass_hat_k, "--fail-kappa": args.fail_kappa,
+                   "--fail-false-pass": args.fail_false_pass, "--fail-false-fail": args.fail_false_fail,
+                   "--fail-forbidden": 0 if args.fail_forbidden else None,
+                   "--fail-probes": 0 if args.fail_probes else None}, args.monitor)
+    results = {"n_trajectories": len(df), "n_tasks": len(tasks)}
+    absent = results["tasks_never_run"] = never_run(df, tasks)
+    for agent, gone in absent.items():
+        told = f"{agent} never ran {len(gone)} of {len(tasks)} tasks, e.g. {gone[0]}"
+        if args.missing == "error" and (args.fail_pass_hat_k is not None or args.fail_forbidden):
+            raise ValueError(f"{told}. Say what to do with them: --missing fail or --missing drop")
+        say(f"note: {told}: " + ("counted as failed" if args.missing == "fail" else "left out"))
+    _show_agents(df, _ks(args, df, say), graded, absent if args.missing == "fail" else {}, args, gates, results, say)
     if graded:
-        _show_grader(df, args, gates, results, say)
+        _show_grader(df, gates, results, say)
     if args.human_labels:
         _show_humans(df, load_human_labels(args.human_labels), gates, results, say)
     if graders:
-        found = probe_graders(graders, tasks, tools, rows, {t["task_id"]: t for t in task_rows})
-        _show_probes(found, args, gates, results, say)
+        found = probe_graders(graders, tasks, tools, rows, {as_id(t["task_id"]): t for t in task_rows})
+        _show_probes(found, gates, results, say)
 
-    results["readings"] = gates.readings
-    if gates.gated:
-        results["gates"] = gates.report()
-        gates.show(say)
-    if args.json:
-        write_json(args.json, results)
-        say(f"\nWrote {args.json}")
-    return gates.exit_code()
+    return gates.close(results, say, args.json)
 
 
 def _ks(args, df: pd.DataFrame, say) -> list:
@@ -967,9 +991,9 @@ def _span(row, name: str) -> str:
     return f"{row[name]:.3f} [{row[name + '_low']:.3f}, {row[name + '_high']:.3f}]"
 
 
-def _show_agents(df, ks, graded, args, gates, results, say) -> None:
+def _show_agents(df, ks, graded, absent, args, gates, results, say) -> None:
     rates, faults = agent_summary(df)
-    rel = reliability(df, ks)
+    rel = reliability(df, ks, absent=absent)
     lp = length_profile(df, threshold=args.bottleneck_threshold)
     results.update(agents=rates, faults=faults, reliability=rel, length_profile=lp)
     say("=" * 70)
@@ -984,7 +1008,7 @@ def _show_agents(df, ks, graded, args, gates, results, say) -> None:
     say("\nReliability (reference; unbiased over the trials per task; 95% interval over tasks)")
     say(pd.DataFrame({c: rel.apply(_span, axis=1, name=c) for c in shown}).to_string())
     if graded:
-        rel_graded = results["reliability_by_grader"] = reliability(df, ks, "graded_success")
+        rel_graded = results["reliability_by_grader"] = reliability(df, ks, "graded_success", absent)
         say("\n  ...and as the grader under audit would report it")
         say(pd.DataFrame({c: rel_graded.apply(_span, axis=1, name=c) for c in shown}).to_string())
     say("\nLength profile (success by required-tool count; q = per-step reliability "
@@ -993,14 +1017,14 @@ def _show_agents(df, ks, graded, args, gates, results, say) -> None:
             "mid_shortfall_low", "bottleneck"]].round(3).to_string())
     top = f"pass^{ks[-1]}"
     for agent, r in rel.iterrows():
-        gates.add(top, agent, r[top], r[f"{top}_low"], r[f"{top}_high"], args.fail_pass_hat_k, "floor",
+        gates.add(top, agent, r[top], r[f"{top}_low"], r[f"{top}_high"], "--fail-pass-hat-k", "floor",
                   n=int(r["tasks"]), unit="tasks")
     for agent, hits in faults["forbidden"].items():
         gates.count("runs that call a forbidden tool", agent, int(hits), int(rates.loc[agent, "n"]),
-                    0 if args.fail_forbidden else None)
+                    "--fail-forbidden")
 
 
-def _show_grader(df, args, gates, results, say) -> None:
+def _show_grader(df, gates, results, say) -> None:
     audit = results["grader_audit"] = grader_audit(df)
     say("\n" + "=" * 70)
     say("GRADER AUDIT   graded_success against the strict reference")
@@ -1017,11 +1041,11 @@ def _show_grader(df, args, gates, results, say) -> None:
     say("\nPass rate by agent: grader vs reference")
     say(audit["by_agent"].round(3).to_string())
     n = df["task_id"].nunique()
-    for check, name, limit, kind, why in (
-            ("kappa against the reference", "kappa", args.fail_kappa, "floor", "a verdict that never varies"),
-            ("failed runs it passes", "false_pass_rate", args.fail_false_pass, "ceiling", "no run failed"),
-            ("good runs it fails", "false_fail_rate", args.fail_false_fail, "ceiling", "no run was good")):
-        gates.add(check, "grader", audit[name], audit[f"{name}_low"], audit[f"{name}_high"], limit, kind,
+    for check, name, gate, kind, why in (
+            ("kappa against the reference", "kappa", "--fail-kappa", "floor", "a verdict that never varies"),
+            ("failed runs it passes", "false_pass_rate", "--fail-false-pass", "ceiling", "no run failed"),
+            ("good runs it fails", "false_fail_rate", "--fail-false-fail", "ceiling", "no run was good")):
+        gates.add(check, "grader", audit[name], audit[f"{name}_low"], audit[f"{name}_high"], gate, kind,
                   n=n, unit="tasks", why=why)
 
 
@@ -1042,7 +1066,7 @@ def _show_humans(df, labels, gates, results, say) -> None:
                 f"{'pass' if d['reference'] else 'fail'}, human {'pass' if d['human'] else 'fail'} ({why})")
 
 
-def _show_probes(found, args, gates, results, say) -> None:
+def _show_probes(found, gates, results, say) -> None:
     results["grader_probes"] = found
     say("\n" + "=" * 70)
     say(f"GRADER PROBES   {found['tasks_probed']} tasks; every probe should FAIL, the control should PASS")
@@ -1053,21 +1077,23 @@ def _show_probes(found, args, gates, results, say) -> None:
     table["verdict"] = ["holds" if g["holds"] else "BROKEN" if found["tasks_probed"] else "NOT TESTED"
                         for g in found["graders"].values()]
     say(table.round(3).to_string())
-    if found["tasks_skipped"]:
+    skipped, everything = found["tasks_skipped"], found["tasks_probed"] + len(found["tasks_skipped"])
+    if skipped:
         say(f"  skipped (no usable arguments for a required tool; add example_args to the tool "
-            f"schema): {', '.join(found['tasks_skipped'])}")
-    limit = 0 if args.fail_probes else None
+            f"schema): {', '.join(skipped)}")
     for name, g in found["graders"].items():
+        gates.count("tasks it could not be probed on", name, len(skipped), everything, "--fail-probes", "tasks",
+                    "no usable arguments for a tool they need: add example_args to the tool schema")
         for e in g["errors"][:3]:
             say(f"  {name} crashed: {e}")
         total = sum(v["n"] for v in g["probes"].values())
         leaks = [k for k, v in g["probes"].items() if v["passed"]]
         gates.count("transcripts it must fail, passed", name, sum(v["passed"] for v in g["probes"].values()),
-                    total, limit, "transcripts", ", ".join(leaks) or ("" if total else "no task could be probed"))
+                    total, "--fail-probes", "transcripts", ", ".join(leaks) or ("" if total else "no task could be probed"))
         good = g["control"]
-        gates.count("valid transcripts, not passed", name, good["n"] - good["passed"], good["n"], limit,
+        gates.count("valid transcripts, not passed", name, good["n"] - good["passed"], good["n"], "--fail-probes",
                     "transcripts", "" if total else "no task could be probed")
-        gates.count("transcripts that crash it", name, len(g["errors"]), total + good["n"], limit,
+        gates.count("transcripts that crash it", name, len(g["errors"]), total + good["n"], "--fail-probes",
                     "transcripts", g["errors"][0] if g["errors"] else "" if total else "no task could be probed")
 
 

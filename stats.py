@@ -39,12 +39,32 @@ def wilson_ci(k: float, n: float, z: float = Z_95) -> tuple:
     return (0.0 if k <= 0 else max(0.0, centre - half), 1.0 if k >= n else min(1.0, centre + half))
 
 
+def _lowest_mean(v, w, tasks: float, z: float = Z_95) -> float:
+    """The lowest mean that scores in [0, 1] still allow, if the low ones are commoner than
+    this sample shows.
+
+    Call the k lowest scores a kind of task. Wilson's upper limit says how common that kind
+    can be, and the mean follows from it. With k = 0 it is a kind that never came up, and it
+    could score zero: thirty tasks at 0.9 leave room for one in nine that fails outright.
+    The answer is the worst over every k. For plain passes and fails it is Wilson's low end.
+    """
+    order = np.argsort(v, kind="stable")
+    v, w = v[order], w[order] / w.sum()
+    share = np.concatenate([[0.0], np.cumsum(w)[:-1]])
+    below = np.concatenate([[0.0], np.cumsum(v * w)[:-1]])
+    z2 = z ** 2 / tasks
+    common = (share + z2 / 2 + np.sqrt(np.maximum(share * (1 - share), 0) * z2 + z2 ** 2 / 4)) / (1 + z2)
+    low = np.divide(below, share, out=np.zeros(len(v)), where=share > 0)
+    rest = ((v * w).sum() - below) / (1 - share)
+    return float((common * low + (1 - common) * rest).min())
+
+
 def mean_ci(values, weights=None) -> tuple:
     """(mean, low, high) for independent scores in [0, 1], one per task.
 
-    Wilson's interval with the sample size the spread implies. If every task scored the
-    same, the spread is zero and a bootstrap would claim certainty; here the number of
-    tasks still limits the claim.
+    Wilson's interval with the sample size the spread implies, or the bounds that a rarely
+    seen score allows, whichever is wider. A spread measured on scores that happen to be close
+    together claims far more than the number of tasks can: see _lowest_mean.
 
     weights: how many runs stand behind each score. Six runs of one task say less than one
     run each of six tasks, so the task is the unit and its runs only set its weight.
@@ -55,32 +75,37 @@ def mean_ci(values, weights=None) -> tuple:
     if len(v) == 0 or np.isnan(v).any():
         return (NAN, NAN, NAN)
     n = len(v)
-    mean = float((v * w).sum() / w.sum())
+    mean = min(1.0, max(0.0, float((v * w).sum() / w.sum())))
     tasks = float(w.sum() ** 2 / (w ** 2).sum())
     spread = n / (n - 1) * float((w ** 2 * (v - mean) ** 2).sum() / w.sum() ** 2) if n > 1 else 0.0
-    if not spread > 0:
-        return (mean, *wilson_ci(mean * tasks, tasks))
-    effective = max(mean * (1 - mean) / spread, tasks - 1)
-    return (mean, *wilson_ci(mean * effective, effective, t_95(max(tasks - 1, 1))))
+    if spread > 0:
+        effective = max(mean * (1 - mean) / spread, tasks - 1)
+        low, high = wilson_ci(mean * effective, effective, t_95(max(tasks - 1, 1)))
+    else:
+        low, high = wilson_ci(mean * tasks, tasks)
+    return (mean, max(0.0, min(low, _lowest_mean(v, w, tasks))), min(1.0, max(high, 1 - _lowest_mean(1 - v, w, tasks))))
 
 
 def paired_ci(differences, z: float = Z_95) -> tuple:
-    """(mean, low, high) for differences between two scores of the same items: a win is
-    positive, a loss negative, no change 0.
+    """(mean, low, high) for differences in [-1, 1] between two scores of the same items: a
+    win is positive, a loss negative, no change 0.
 
     The adjusted Wald interval of Bonett and Price (2012): add one win and one loss, then
-    proceed as usual. Theirs is for yes/no outcomes, where both are 1. For graded scores the
-    added pair is the size of the largest difference seen. Ten pairs without a single change
-    are not proof of no change, and the t interval says they are.
+    proceed as usual. Theirs is for yes/no outcomes, where both are 1; here the added pair is
+    the size of the largest difference seen. Graded scores that moved a little everywhere also
+    leave room for a rare item that collapses, so the bounds of _lowest_mean apply as well: ten
+    pairs without a single change are not proof of no change.
     """
     d = np.asarray(differences, dtype=float)
     n = len(d)
     if n == 0 or np.isnan(d).any():
         return (NAN, NAN, NAN)
     size = float(np.abs(d).max()) or 1.0
-    centre = float(d.sum()) / (n + 2)
+    mean, centre = float(d.mean()), float(d.sum()) / (n + 2)
     half = z * math.sqrt(max((float((d ** 2).sum()) + 2 * size ** 2) / (n + 2) - centre ** 2, 0.0) / (n + 2))
-    return (float(d.mean()), max(-1.0, centre - half), min(1.0, centre + half))
+    one = np.ones(n)
+    return (mean, max(-1.0, min(centre - half, 2 * _lowest_mean((1 + d) / 2, one, n, z) - 1)),
+            min(1.0, max(centre + half, 1 - 2 * _lowest_mean((1 - d) / 2, one, n, z))))
 
 
 def combine(parts) -> tuple:

@@ -12,7 +12,7 @@ The three questions an eval report must answer, in order:
 import numpy as np
 import pandas as pd
 
-from common import load_rows
+from common import as_id, load_rows
 from harness import overall_scores
 from stats import NAN, mean_ci
 
@@ -73,11 +73,11 @@ def validate_judge(df: pd.DataFrame, human_path: str, run: str) -> tuple:
     if human[need].isna().any().any():
         raise ValueError(f"{human_path}: {int(human[need].isna().any(axis=1).sum())} row(s) have a blank cell")
     human["human_score"] = pd.to_numeric(human["human_score"])
-    human["task_id"] = human["task_id"].astype(str)
+    human["task_id"] = [as_id(v) for v in human["task_id"]]
     if human.duplicated(["task_id", "dimension"]).any():
         raise ValueError(f"{human_path}: some task and dimension is labeled more than once")
     judge = df[df["run"] == run][["task_id", "dimension", "score"]]
-    judge = judge.assign(task_id=judge["task_id"].astype(str))
+    judge = judge.assign(task_id=[as_id(v) for v in judge["task_id"]])
     merged = human.merge(judge, on=["task_id", "dimension"], how="left")
     strays = merged[merged["score"].isna()]
     if len(strays):

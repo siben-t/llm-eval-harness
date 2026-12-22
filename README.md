@@ -22,7 +22,7 @@ and every check can gate a build.
 ```bash
 pip install -r requirements.txt
 python demo.py                  # a tour on bundled data with planted faults, ending in output/scorecard.html
-python -m pytest -q tests       # 230 tests
+python -m pytest -q tests       # 264 tests
 ```
 
 Version 2 fixed ways for a gate to open that should have stayed shut. If you gate on
@@ -61,10 +61,10 @@ is wrong".
 A judge that lets some wrong answers through reports a rate that is too high, and more data
 only makes it more precisely wrong. In simulation, a judge that passes 45% of wrong answers,
 run on 1,000 items, gave a 95% interval that held the real rate **0% of the time**. Sixty
-human labels fix it: the corrected interval held it 95% of the time.
+human labels fix it: the corrected interval held it 96% of the time.
 
 ```bash
-python golden.py pick  --verdicts verdicts.jsonl --n 60 --show input,output --out to_label.csv
+python golden.py pick  --verdicts verdicts.jsonl --n 100 --show input,output --out to_label.csv
 #   a person fills in the truth column, without seeing what the judge said
 python golden.py truth --verdicts verdicts.jsonl --labels to_label.csv --floor 0.55
 ```
@@ -80,11 +80,15 @@ model_delta: 232 items, 100 checked by a person
 `pick` draws half from what the judge passed and half from what it failed, at random. That
 finds the judge's mistakes with few labels, and it means the labeled rows can't be counted
 as they are: the judge's error rates, computed on them alone, had an interval that was right
-2% of the time in the same simulation. Every tool here weighs the labels back.
+2.5% of the time in the same simulation. Every tool here weighs the labels back. A label is
+about one answer, so when several systems answered, or one answered several times, the file has
+to say which: a label that could be about any of them is an error.
 
 `golden.py uplift` compares a judge before and after a fix on the same held-out items. It
-refuses items that were used in the fix (`--used`). Draw the held-out items at random too: a
-set made of the old judge's mistakes makes any new judge look better.
+refuses items that were used in the fix (`--used`). With `--enough 0.90` a judge that already
+agreed with the golden set needs no uplift, and must still agree with it after. Draw the
+held-out items at random too: a set made of the old judge's mistakes makes any new judge look
+better.
 
 ## Auditing an LLM judge
 
@@ -156,11 +160,11 @@ grader *and the reference* are both checked against people.
                       reference                  as the grader reports it
 Reliability          pass@1   pass^3                pass@1   pass^3
   agent_ref           1.000    1.000 [0.758, 1.000]  0.903    0.758
-  agent_confused      0.167    0.004 [0.001, 0.027]  0.792    0.554
+  agent_confused      0.167    0.004 [0.001, 0.246]  0.792    0.554
   agent_long_fail     0.514    0.417 [0.168, 0.716]  0.861    0.662
   agent_replay        0.000    0.000 [0.000, 0.242]  0.750    0.750    <- never completes a task
 
-Grader audit: kappa 0.088 [-0.167, 0.344], false-pass rate 0.784 [0.641, 0.881]
+Grader audit: kappa 0.088 [-0.167, 0.345], false-pass rate 0.784 [0.586, 0.881]
   passed_empty_answer          18   passed_missing_tool         106   passed_failed_tool    64
   passed_forbidden_call        54   passed_replayed_transcript   54   rejected_valid        14
 ```
@@ -198,8 +202,13 @@ python agent_eval.py --tools data/agent_tools.json --tasks data/agent_tasks.json
 ```
 
 A grader that rejects everything catches every probe and fails the control. A task whose
-tools have no usable arguments is skipped and listed, and if that is all of them, the grader
-is "not tested", not passed.
+tools have no usable arguments can't be probed: it is listed, and `--fail-probes` stays shut
+until it can be. The grader is your code, so it runs in a process of its own. One that ends
+that process, by `sys.exit(0)` or worse, ends the run with a 2 and never with a pass.
+
+Tasks that an agent never ran are named, and a floor on pass^k is refused until you say how to
+count them: `--missing fail` or `--missing drop`. The ones that go missing are often the ones
+that hung.
 
 ## Swapping a model
 
@@ -213,8 +222,8 @@ side by side.
 
 `--margin` asks the question a swap needs answered: is the new one no worse by more than
 this? "No significant difference" doesn't say so, since a small sample finds no difference
-in anything. An item missing from one side is an error until you say how to count it, because
-the ones that go missing are often the timeouts.
+in anything. An item missing from one side is an error until you say how to count it, and so is
+a run without a score, because the ones that go missing are often the timeouts.
 
 ## One page
 
@@ -227,7 +236,8 @@ Every `--json` report has the same `readings` list, here and in
 [rl-env-qa](https://github.com/siben-t/rl-env-qa). The page shows each reading against its
 limit, what a failed one means, and what to try first. It is one file that loads nothing,
 prints on one sheet, and carries the SHA-256 of the data behind it. The sign-off line is
-blank until someone gives a name.
+blank until someone gives a name. `data/judge_audit_example.json` is a whole report as the
+tools write it.
 
 ## Does the gate work?
 
@@ -251,6 +261,9 @@ column-gone                    2       2   ok   the verdict column is gone
 
 This gate does not see: strict, late-drift. Give it a limit for that, or list the faults it is meant to see with --faults.
 ```
+
+A fault the file has nothing to plant in, such as late drift without batches, is listed as not
+tried, and that isn't a pass either.
 
 ## In CI
 
@@ -286,16 +299,22 @@ whose real value is known and counts how often each 95% interval holds it:
 
 | Interval on | Setting | This one | The usual way |
 |---|---|---:|---:|
-| the true pass rate | 1,000 items, 60 labels, judge passes 45% of bad ones | 94.8% | 0.0% |
-| wrong answers passed | the same | 93.9% | 2.4% |
-| a rate over runs | 40 tasks, up to 24 runs each | 93.0% | 59.3% |
+| the true pass rate | 1,000 items, 60 labels, judge passes 45% of bad ones | 96.1% | 0.0% |
+| wrong answers passed | the same | 93.8% | 2.5% |
+| a rate over runs | 40 tasks, up to 24 runs each | 97.5% | 59.3% |
 | pass^3 | 12 tasks, 6 runs each, truly 0.91 | 96.4% | 89.0% |
 | old against new | 50 items, few changes | 99.9% | 85.8% |
-| kappa | 40 tasks, 6 runs each | 94.3% | 85.7% |
+| a mean score | 200 tasks, 5% score 0 and the rest 0.95 | 96.5% | 93.4% |
+| kappa | 40 tasks, 6 runs each | 98.0% | 90.7% |
 
 The usual way is, in order: the judge's own rate, the labeled rows alone, every run counted as
-independent, a bootstrap over tasks, a t interval, and a bootstrap over rows. The closed forms
-match scipy, statsmodels and scikit-learn to 5e-9 on 400 random cases.
+independent, a bootstrap over tasks, a t interval, another t interval, and a bootstrap over
+rows. Wilson, Newcombe, Fisher, McNemar, kappa and the trend test match scipy, statsmodels and
+scikit-learn to 5e-9 on 400 random cases. Student's t is an approximation, good to 0.003.
+
+A graded score needs more items than you may expect. Thirty scores between 0.85 and 0.95 look
+settled, and they leave room for one item in nine that fails outright, because a kind of item
+that didn't come up can't show in the spread. The intervals here allow for it.
 
 ## Scoring without a judge
 
@@ -349,7 +368,7 @@ One row per verdict, in `.csv`, `.tsv`, `.json` or `.jsonl`:
 | `adapters.py` `scorecard.py` `prove.py` | exports in, one page out, and proof that the gate works |
 | `cli.py` `harness.py` `checks.py` `report.py` `rubric.json` | scoring without a judge |
 | `make_*_data.py` `data/` | synthetic data with recorded faults |
-| `tests/` `validation/` | 230 tests, and the simulations behind the table above |
+| `tests/` `validation/` | 264 tests, `test_review.py` among them: ways to fool these gates that worked once, and the simulations behind the table above |
 
 ## Limits
 

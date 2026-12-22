@@ -17,8 +17,10 @@ to block and 2 when it could not run.
   --trajectories an agent that does nothing and says it is done; one that answers with nothing
   and always     a file cut off in the middle, an empty file, a column gone
 
---faults keeps only the ones your gate is meant to see. Exit 0 if every run ended as it
-should; 1 if one didn't; 2 if the proof could not run.
+A fault this file has nothing to plant in, such as late-drift without a batch column, is
+listed as not tried, and that is a 1 too: the gate wasn't shown to see it. --faults keeps only
+the ones your gate is meant to see. Exit 0 if every run ended as it should; 1 if one didn't
+or couldn't be tried; 2 if the proof could not run.
 """
 
 import argparse
@@ -126,7 +128,8 @@ def break_file(name: str, path: str, rows: list, column: str) -> None:
 
 
 def prove(kind: str, path: str, command: list, args) -> list:
-    """[{fault, looks_like, expected, exit, ok}, ...], starting with the file as it is."""
+    """[{fault, looks_like, expected, exit, ok}, ...], starting with the file as it is. `exit` is
+    None for a fault that could not be planted."""
     rows, column, out = load_rows(path), KEY_COLUMN[kind], []
     if not any(column in r for r in rows):
         raise ValueError(f"{path}: no {column} column; it has {list(rows[0])}")
@@ -142,8 +145,11 @@ def prove(kind: str, path: str, command: list, args) -> list:
             plant(copy)
             code = subprocess.run([copy if c == "{}" else c.replace("{}", copy) for c in command],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
-        out.append({"fault": name, "looks_like": words.format(share=f"{args.share:.0%}", favor=args.favor, column=column),
-                    "expected": expected, "exit": code, "ok": code == expected})
+        note(name, words, expected, code)
+
+    def note(name: str, words: str, expected: int, code) -> None:
+        out.append({"fault": name, "expected": expected, "exit": code, "ok": code == expected, "looks_like": words.format(
+            share=f"{args.share:.0%}", favor=args.favor or "a model (say which with --favor)", column=column)})
 
     run("none", "the file as it is", EXIT_OK, lambda to: save(to, rows))
     for name, (words, possible, plant) in chosen.items():
@@ -151,6 +157,8 @@ def prove(kind: str, path: str, command: list, args) -> list:
             run(name, words, EXIT_FAIL, lambda to, p=plant: save(to, p(rows, args, random.Random(args.seed))))
         elif args.faults:
             raise ValueError(f"--faults {name}: this file has nothing to plant it in")
+        else:
+            note(name, words, EXIT_FAIL, None)
     for name in broken:
         run(name, BROKEN[name], EXIT_BAD_INPUT, lambda to, b=name: break_file(b, to, rows, column))
     return out
@@ -173,22 +181,28 @@ def main(argv=None) -> int:
     args = p.parse_args(argv)
     if not any("{}" in c for c in command):
         raise ValueError("after -- give the gate's command, with {} where the file goes")
+    if not 0 < args.share <= 1:
+        raise ValueError("--share must be above 0 and at most 1")
     kind = next(k for k in FAULTS if getattr(args, k))
     runs = prove(kind, getattr(args, kind), command, args)
     print(f"{'fault':<20}{'should exit':>12}{'exited':>8}")
     for r in runs:
-        print(f"{r['fault']:<20}{r['expected']:>12}{r['exit']:>8}   {'ok ' if r['ok'] else 'NO '}  {r['looks_like']}")
-    bad = [r for r in runs if not r["ok"]]
+        print(f"{r['fault']:<20}{r['expected']:>12}{'-' if r['exit'] is None else r['exit']:>8}   "
+              f"{'ok ' if r['ok'] else 'NO '}  {r['looks_like']}")
+    bad, untried = ([r for r in runs if not r["ok"] and (r["exit"] is None) == b] for b in (False, True))
     if not runs[0]["ok"]:
         print("\nThe gate doesn't pass the file as it is, so what it blocks proves nothing. Start from a clean file.")
     elif bad:
         print(f"\nThis gate does not see: {', '.join(r['fault'] for r in bad)}. Give it a limit for that, or list the "
               "faults it is meant to see with --faults.")
-    else:
+    elif not untried:
         print(f"\nThe gate passes a clean run and stops all {len(runs) - 1} faults.")
+    if untried:
+        print(f"\nNot tried, for lack of anything in this file to plant it in: {', '.join(r['fault'] for r in untried)}. "
+              f"Leave it out with --faults {','.join(r['fault'] for r in runs[1:] if r['exit'] is not None)}")
     if args.json:
-        write_json(args.json, {"command": command, "runs": runs, "works": not bad})
-    return EXIT_FAIL if bad else EXIT_OK
+        write_json(args.json, {"command": command, "runs": runs, "works": not bad and not untried})
+    return EXIT_FAIL if bad or untried else EXIT_OK
 
 
 if __name__ == "__main__":
