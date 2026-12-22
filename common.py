@@ -79,23 +79,40 @@ def load_rows(path: str) -> list:
     return rows
 
 
-def _table(text: str, path: str, sep: str) -> list:
-    """Strict, because the csv module guesses: a comma that lost its quotes moves the rest of the
-    row one column on, and a quote that never closes swallows every row after it."""
-    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=sep, strict=True)
+def cells(text: str, sep: str) -> list:
+    """The rows of a table, by the usual quoting rules and strictly: a quote that never closes
+    would swallow every row after it. One that closes some lines further on does the same more
+    quietly, and shows: every line it swallowed is a whole row as it stands. Tab-separated files
+    are often written without quoting, so there a quote may be just a quote."""
+    lines = [x for x in re.split(r"\r\n|\r|\n", text) if x.strip()]
+    plain = [line.split(sep) for line in lines]
+    whole = len(plain[0]) > 1 and len({len(r) for r in plain}) == 1 if plain else False
+    reader, rows, last = csv.reader(io.StringIO(text, newline=""), delimiter=sep, strict=True), [], 0
     try:
-        names, rows = reader.fieldnames or [], []
-        twice = sorted({c for c in names if c and names.count(c) > 1})
-        if twice:
-            raise ValueError(f"{path}: two columns are called {twice[0]!r}")
-        for r in reader:
-            if any(r.get(None) or ()):
-                raise ValueError(f"{path} line {reader.line_num}: {len(names) + len(r[None])} cells under "
-                                 f"{len(names)} column names")
-            rows.append({k: v for k, v in r.items() if k is not None and v not in (None, "")})
+        for row in reader:
+            if whole and any(row) and reader.line_num - last > 1:
+                raise csv.Error(f"a quote opens there and closes on line {reader.line_num}, with whole rows in between")
+            last = reader.line_num
+            rows.append(row)
     except csv.Error as exc:
-        raise ValueError(f"{path} line {reader.line_num}: {exc}") from None
-    return [r for r in rows if r]
+        if whole and sep == "\t":
+            return plain
+        raise ValueError(f"line {last + 1}: {exc}") from None
+    return [r for r in rows if any(r)]
+
+
+def _table(text: str, path: str, sep: str) -> list:
+    try:
+        names, *rows = cells(text, sep) or [[]]
+    except ValueError as exc:
+        raise ValueError(f"{path} {exc}") from None
+    twice = sorted({c for c in names if c and names.count(c) > 1})
+    if twice:
+        raise ValueError(f"{path}: two columns are called {twice[0]!r}")
+    for n, row in enumerate(rows, 1):
+        if any(row[len(names):]):               # a comma that lost its quotes: the rest of the row is one column on
+            raise ValueError(f"{path} row {n}: {len(row)} cells under {len(names)} column names")
+    return [{k: v for k, v in zip(names, row) if v != ""} for row in rows]
 
 
 def _parse(text: str, path: str, line):

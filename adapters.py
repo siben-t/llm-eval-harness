@@ -21,15 +21,13 @@ turn five repeats of one test into five tests.
 """
 
 import argparse
-import csv
 import hashlib
-import io
 import json
 import os
 import sys
 import xml.etree.ElementTree as ElementTree
 
-from common import EXIT_OK, NO, YES, as_id, guarded, json_safe, load_rows, read_text
+from common import EXIT_OK, NO, YES, as_id, cells, guarded, json_safe, load_rows, read_text
 
 ID_COLUMNS = ("item_id", "example_id", "reference_example_id")
 INPUT_COLUMNS = ("input", "inputs", "vars", "question", "prompt")
@@ -125,9 +123,9 @@ def _promptfoo_csv(path: str):
     if os.path.splitext(path)[1].lower() != ".csv":
         return None
     try:
-        table = list(csv.reader(io.StringIO(read_text(path), newline=""), strict=True))
-    except csv.Error as exc:
-        raise ValueError(f"{path}: {exc}") from None
+        table = cells(read_text(path), ",")
+    except ValueError as exc:
+        raise ValueError(f"{path} {exc}") from None
     if not table or "Status" not in table[0] or not any(h.startswith("[") for h in table[0]):
         return None
     header = table[0]
@@ -390,8 +388,8 @@ def main(argv=None) -> int:
         print(f"{len(rows)} transcripts, {sum(s['type'] == 'tool_call' for r in rows for s in r['steps'])} tool calls")
     elif args.to == "verdicts":
         rows = load_verdicts(args.file, args.map)
-        judges = sorted({str(r.get("judge")) for r in rows})
-        print(f"{len(rows)} verdicts by {len(judges)} judge(s): {', '.join(judges)}")
+        judges = sorted({str(r["judge"]) for r in rows if r.get("judge") is not None})
+        print(f"{len(rows)} verdicts by {f'{len(judges)} judge(s): ' + ', '.join(judges) if judges else 'one judge'}")
     else:
         kind, rows = _read(args.file, parse_map(args.map))
         rows = [{k: v for k, v in r.items() if k != "_checks"} for r in rows]

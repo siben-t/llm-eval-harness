@@ -16,7 +16,8 @@
 verdicts: item_id, judge, examinee, verdict (or a Promptfoo export). labels and golden:
 item_id and truth (yes/no words or 0/1). A label is about one answer, so the file needs an
 examinee column when several systems answered the same items, and a run column when one
-answered them more than once. Nothing here calls a model.
+answered them more than once. If every run judged the same answer again (the output column
+shows it), the first run counts and the labels need no run. Nothing here calls a model.
 
 Exit 0 if every gated reading is verified; 1 if any isn't; 2 if a check could not run.
 """
@@ -30,7 +31,7 @@ import sys
 import pandas as pd
 
 from adapters import load_verdicts
-from common import EXIT_OK, Gates, as_binary, as_id, guarded, load_rows
+from common import EXIT_OK, Gates, as_binary, as_id, guarded, load_rows, natural
 from compare import at_size, paired_change
 from stats import NAN, cohen_kappa, corrected_rate, like, mean_ci, rate
 
@@ -58,10 +59,22 @@ def pick(rows: list, n: int, seed: int = 0) -> list:
 # truth
 # --------------------------------------------------------------------------
 
-def attach_labels(rows: list, labels: list) -> pd.DataFrame:
+def first_run(rows: list) -> list:
+    """The first run of each item, when every run judged the same answer again. Rows whose runs hold
+    different answers, or don't show what they hold, are left alone."""
+    groups = {}
+    for r in rows:
+        groups.setdefault((r["item_id"], r.get("examinee"), r.get("judge")), []).append(r)
+    if any(r.get("output") is None or r["output"] != group[0].get("output") for group in groups.values() for r in group):
+        return rows
+    return [min(group, key=lambda r: natural(r.get("run") or "")) for group in groups.values()]
+
+
+def attach_labels(rows: list, labels: list, drawn: bool = True) -> pd.DataFrame:
     """Verdicts with the human label beside them. A label that fits no verdict is an error:
     dropped quietly, it would leave a smaller check than the one that was asked for. So is a
-    label that could be about any of several answers."""
+    label that could be about any of several answers, or, when the labels were `drawn` from what
+    the judge passed and what it failed, about any of several verdicts."""
     df, lab = pd.DataFrame(rows), pd.DataFrame(labels)
     keys = ["item_id"] + [c for c in ("examinee", "run") if c in df.columns and c in lab.columns]
     column = next((c for c in (BLANK, "human", "label", "human_success") if c in lab.columns), None)
@@ -80,12 +93,17 @@ def attach_labels(rows: list, labels: list) -> pd.DataFrame:
             if "examinee" in frame.columns and frame["examinee"].nunique() > 1:
                 raise ValueError(f"the {what} cover {frame['examinee'].nunique()} examinees and the {other} don't say whose "
                                  "answer each one is about: add an examinee column")
-    if "run" in df.columns and "run" not in keys and "output" in df.columns:
-        answers = df[df["item_id"].isin(lab["item_id"])].groupby(
-            ["item_id", "examinee"] if "examinee" in df.columns else "item_id")["output"].nunique()
-        if (answers > 1).any():
-            raise ValueError(f"{int((answers > 1).sum())} labeled item(s) got a different answer in each run and the labels "
-                             "don't say which one they are about: add a run column")
+    if "run" in df.columns and "run" not in keys:
+        runs = df[df["item_id"].isin(lab["item_id"])].groupby(
+            ["item_id"] + [c for c in ("examinee", "judge") if c in df.columns], dropna=False)
+        several = int((runs.size() > 1).sum())
+        if several and "output" in df.columns and (runs["output"].nunique(dropna=False) > 1).any():
+            raise ValueError("some labeled items got another answer in each run, and the labels don't say which one they are "
+                             "about: add a run column")
+        if several and drawn and "output" not in df.columns:
+            raise ValueError(f"{several} labeled item(s) have several runs, and the labels don't say which one they are about: "
+                             "add a run column to them. If each run judged the same answer again, leave only the first run in "
+                             "the verdicts, or give them the output column that shows it")
     if lab.duplicated(keys).any():
         one = lab[lab.duplicated(keys, keep=False)]
         if one.groupby(keys)["truth"].nunique().max() > 1:
@@ -146,7 +164,7 @@ def uplift(golden: list, before: list, after: list, used=()) -> tuple:
     joined = {}
     named = all(any(r.get("examinee") is not None for r in rows) for rows in (before, after))
     for when, rows in (("before", before), ("after", after)):
-        df = attach_labels(rows, golden)
+        df = attach_labels(rows, golden, drawn=False)
         df = df[df["truth"].notna()]
         keys = ["item_id"] + (["examinee"] if named else [])
         match = (df["verdict"] == df["truth"]).astype(float)
@@ -198,7 +216,7 @@ def _verdicts(path: str, args) -> list:
 def _pick(args, say) -> int:
     if args.n < 2:
         raise ValueError("--n must be at least 2: some of what the judge passed and some of what it failed")
-    rows = _verdicts(args.verdicts, args)
+    rows = first_run(_verdicts(args.verdicts, args))
     show = [c.strip() for c in args.show.split(",") if c.strip()] if args.show else []
     absent = [c for c in show if not any(c in r for r in rows)]
     if absent:
@@ -218,7 +236,7 @@ def _pick(args, say) -> int:
 
 def _truth(args, say) -> int:
     gates, results = Gates({"--floor": args.floor}, args.monitor), {"rates": {}}
-    df = attach_labels(_verdicts(args.verdicts, args), load_rows(args.labels))
+    df = attach_labels(first_run(_verdicts(args.verdicts, args)), load_rows(args.labels))
     if "examinee" not in df.columns:
         df["examinee"] = "all items"
     for name, g in df.groupby("examinee"):

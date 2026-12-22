@@ -3,6 +3,7 @@ a number to look better than it was? Each way in that worked has a test here."""
 
 import json
 import os
+import random
 import subprocess
 import sys
 
@@ -132,16 +133,38 @@ def test_a_label_says_which_of_several_answers(tmp_path):
     rows = [dict(item_id=i, run=k, verdict=1, output=f"answer {k}") for i in range(20) for k in (1, 2)]
     labels = write(tmp_path / "l.jsonl", [dict(item_id=i, truth=1) for i in range(20)])
     assert ran(golden, "truth", "--verdicts", write(tmp_path / "v.jsonl", rows), "--labels", labels) == 2
+    silent = [{k: v for k, v in r.items() if k != "output"} for r in rows]                  # other answers, or the same one?
+    assert ran(golden, "truth", "--verdicts", write(tmp_path / "n.jsonl", silent), "--labels", labels) == 2
+    assert ran(judge_audit, "--binary", write(tmp_path / "n.jsonl", silent), "--labels", labels) == 2
     same = [{**r, "output": "one answer, judged twice"} for r in rows]
     assert ran(golden, "truth", "--verdicts", write(tmp_path / "s.jsonl", same), "--labels", labels) == 0
 
 
+def test_an_answer_judged_again_is_drawn_once(tmp_path):
+    """A strict judge changes its mind from run to run. Drawn by row and labeled by item, the items it
+    ever passed were overrepresented, and the low end came out above the truth in up to 80% of samples."""
+    rng, above = random.Random(4), 0
+    for trial in range(60):
+        good = [rng.random() < 0.1 for _ in range(200)]
+        rows = [dict(item_id=i, run=k, output=f"answer {i}", verdict=int(rng.random() < (0.4 if g else 0.03)))
+                for i, g in enumerate(good) for k in range(10)]
+        v, picked, out = write(tmp_path / "v.jsonl", rows), tmp_path / "p.csv", tmp_path / "o.json"
+        assert ran(golden, "pick", "--verdicts", v, "--n", 40, "--seed", trial, "--out", picked) == 0
+        asked = load_rows(str(picked))
+        assert "run" not in asked[0] and len({r["item_id"] for r in asked}) == len(asked)
+        labels = write(tmp_path / "l.jsonl", [dict(item_id=r["item_id"], truth=int(good[int(r["item_id"])])) for r in asked])
+        assert ran(golden, "truth", "--verdicts", v, "--labels", labels, "--json", out) == 0
+        above += read(out)["rates"]["all items"]["truly_low"] > 0.1
+    assert above <= 4
+
+
 def test_ten_verdicts_on_one_item_are_not_ten_items(tmp_path):
-    """Each of 24 items judged ten times over, always the same way, and labeled once."""
+    """Ten answers to each of 24 items, all as good as the first."""
     out, state = tmp_path / "o.json", {}
-    labels = write(tmp_path / "l.jsonl", [dict(item_id=i, truth=i % 2) for i in range(24)])
     for runs in (1, 10):
-        v = write(tmp_path / "v.jsonl", [dict(item_id=i, run=k, verdict=i % 2) for i in range(24) for k in range(runs)])
+        v = write(tmp_path / "v.jsonl", [dict(item_id=i, run=k, verdict=i % 2, output=f"take {k}") for i in range(24)
+                                         for k in range(runs)])
+        labels = write(tmp_path / "l.jsonl", [dict(item_id=i, run=k, truth=i % 2) for i in range(24) for k in range(runs)])
         assert ran(golden, "truth", "--verdicts", v, "--labels", labels, "--floor", 0.4, "--json", out) == 1
         state[runs] = read(out)["rates"]["all items"]
     assert state[10]["n_items"] == 24 and state[10]["truly"] == 0.5
@@ -229,6 +252,22 @@ def test_a_quote_that_never_closes_does_not_swallow_the_rest(tmp_path):
     (tmp_path / "v.csv").write_text("item_id,verdict,note\n" + "\n".join(lines) + "\n")
     with pytest.raises(ValueError, match="unexpected end"):                 # read the lenient way: 20 rows, all passes
         load_rows(str(tmp_path / "v.csv"))
+
+
+def test_nor_does_one_that_closes_further_on(tmp_path):
+    lines = [f"q{i},{'pass' if i < 20 or i > 90 else 'fail'},note" for i in range(100)]
+    lines[19], lines[91] = 'q19,pass,"note', 'q91,pass,note"'
+    (tmp_path / "v.csv").write_text("item_id,verdict,note\n" + "\n".join(lines) + "\n")
+    with pytest.raises(ValueError, match="whole rows in between"):          # by the letter of the rules: 28 rows, all passes
+        load_rows(str(tmp_path / "v.csv"))
+
+
+def test_quotes_that_belong(tmp_path):
+    (tmp_path / "a.csv").write_text('item_id,note,verdict\nq1,"two\nlines, and a ""word""",1\nq2,5 "or so",0\n')
+    assert load_rows(str(tmp_path / "a.csv")) == [{"item_id": "q1", "note": 'two\nlines, and a "word"', "verdict": "1"},
+                                                  {"item_id": "q2", "note": '5 "or so"', "verdict": "0"}]
+    (tmp_path / "b.tsv").write_text('item_id\tnote\nq1\t"Yes" is the answer\nq2\t"\nq3\tok"\n')      # Google Sheets
+    assert [r["note"] for r in load_rows(str(tmp_path / "b.tsv"))] == ['"Yes" is the answer', '"', 'ok"']
 
 
 def test_an_optional_column_that_is_blank_throughout_is_no_column(tmp_path):

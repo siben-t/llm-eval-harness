@@ -35,7 +35,8 @@ Promptfoo export, where every assertion is a judge):
              optional, and it may be blank for items nobody labeled), batch (optional, for
              drift), run (optional, for repeatability: the same item judged again).
              judge and examinee may be left out when there is only one.
-             Human labels can also come from their own file: --labels, item_id and truth
+             Human labels can also come from their own file: --labels, with item_id and truth, and
+             run when the verdicts hold several runs that may not have judged the same answer
 
 CLI:
   python judge_audit.py --pairwise data/judge_pairwise.jsonl \
