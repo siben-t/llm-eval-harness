@@ -97,7 +97,7 @@ import pandas as pd
 
 from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, as_id, guarded,  # noqa: F401
                     load_rows, read_text, run_apart)
-from stats import NAN, cohen_kappa, combine, kappa_ci, mean_ci  # noqa: F401
+from stats import NAN, cohen_kappa, combine, kappa_ci, like, mean_ci  # noqa: F401
 
 ARG_TYPES = {"str": (str,), "int": (int,), "float": (int, float), "bool": (bool,),
              "list": (list,), "dict": (dict,)}
@@ -533,8 +533,8 @@ def never_run(df: pd.DataFrame, tasks: dict) -> dict:
 def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success", absent: dict = None) -> pd.DataFrame:
     """Per agent: the mean over tasks of pass@k and pass^k for each k, each with a 95%
     interval (`_low`, `_high`) that treats the task as the unit. `absent` is {agent: tasks to
-    count as never passed}."""
-    out = []
+    count as never passed}. attrs["per_task"] keeps the values behind each mean."""
+    out, behind = [], {}
     for agent, g in df.groupby("agent"):
         per_task = g.groupby("task_id")[column].agg(["size", "sum"])
         zeros = [0.0] * len((absent or {}).get(agent, []))
@@ -545,10 +545,12 @@ def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success", a
                 raise ValueError(f"k={k} needs at least {k} trials per task; {agent} has "
                                  f"{int(per_task.loc[short, 'size'])} on {short}")
             for name, estimate in ((f"pass@{k}", pass_at_k), (f"pass^{k}", pass_hat_k)):
-                rec[name], rec[f"{name}_low"], rec[f"{name}_high"] = mean_ci(
-                    [estimate(int(n), int(c), k) for n, c in per_task.values] + zeros)
+                each = behind[agent, name] = [estimate(int(n), int(c), k) for n, c in per_task.values] + zeros
+                rec[name], rec[f"{name}_low"], rec[f"{name}_high"] = mean_ci(each)
         out.append(rec)
-    return pd.DataFrame(out).set_index("agent")
+    table = pd.DataFrame(out).set_index("agent")
+    table.attrs["per_task"] = behind
+    return table
 
 
 # --------------------------------------------------------------------------
@@ -1017,8 +1019,9 @@ def _show_agents(df, ks, graded, absent, args, gates, results, say) -> None:
             "mid_shortfall_low", "bottleneck"]].round(3).to_string())
     top = f"pass^{ks[-1]}"
     for agent, r in rel.iterrows():
+        each = rel.attrs["per_task"][agent, top]
         gates.add(top, agent, r[top], r[f"{top}_low"], r[f"{top}_high"], "--fail-pass-hat-k", "floor",
-                  n=int(r["tasks"]), unit="tasks")
+                  n=int(r["tasks"]), unit="tasks", at=lambda k, each=each: mean_ci(like(each, k)))
     for agent, hits in faults["forbidden"].items():
         gates.count("runs that call a forbidden tool", agent, int(hits), int(rates.loc[agent, "n"]),
                     "--fail-forbidden")

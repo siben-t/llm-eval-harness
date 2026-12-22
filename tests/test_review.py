@@ -136,8 +136,21 @@ def test_a_label_says_which_of_several_answers(tmp_path):
     assert ran(golden, "truth", "--verdicts", write(tmp_path / "s.jsonl", same), "--labels", labels) == 0
 
 
+def test_ten_verdicts_on_one_item_are_not_ten_items(tmp_path):
+    """Each of 24 items judged ten times over, always the same way, and labeled once."""
+    out, state = tmp_path / "o.json", {}
+    labels = write(tmp_path / "l.jsonl", [dict(item_id=i, truth=i % 2) for i in range(24)])
+    for runs in (1, 10):
+        v = write(tmp_path / "v.jsonl", [dict(item_id=i, run=k, verdict=i % 2) for i in range(24) for k in range(runs)])
+        assert ran(golden, "truth", "--verdicts", v, "--labels", labels, "--floor", 0.4, "--json", out) == 1
+        state[runs] = read(out)["rates"]["all items"]
+    assert state[10]["n_items"] == 24 and state[10]["truly"] == 0.5
+    assert state[10]["truly_low"] <= state[1]["truly_low"] < 0.3
+
+
 def test_ids_written_as_numbers_and_as_text_are_the_same(tmp_path):
-    assert [as_id(v) for v in (7, 7.0, "7", " 7 ", "", None, float("nan"), "q7")] == ["7"] * 4 + [None] * 3 + ["q7"]
+    assert [as_id(v) for v in (7, 7.0, "7", " 7 ", "7.0", "", None, float("nan"), "q7", "1.10")] == \
+        ["7"] * 5 + [None] * 3 + ["q7", "1.10"]
     rows = [dict(item_id=i if k else str(i), judge="j", examinee="m", verdict=1, truth=0) for i in range(10) for k in (0, 1)]
     assert ran(judge_audit, "--binary", write(tmp_path / "v.jsonl", rows)) == 2         # each item is there twice
     with pytest.raises(ValueError, match="id must be"):
@@ -208,6 +221,37 @@ def test_a_table_whose_cells_moved_is_an_error(tmp_path, text):
     (tmp_path / "t.csv").write_text(text)
     with pytest.raises(ValueError):
         load_rows(str(tmp_path / "t.csv"))
+
+
+def test_a_quote_that_never_closes_does_not_swallow_the_rest(tmp_path):
+    lines = [f"q{i},{'pass' if i < 20 else 'fail'},note {i}" for i in range(100)]
+    lines[19] = 'q19,pass,"note 19'
+    (tmp_path / "v.csv").write_text("item_id,verdict,note\n" + "\n".join(lines) + "\n")
+    with pytest.raises(ValueError, match="unexpected end"):                 # read the lenient way: 20 rows, all passes
+        load_rows(str(tmp_path / "v.csv"))
+
+
+def test_an_optional_column_that_is_blank_throughout_is_no_column(tmp_path):
+    rows = [dict(item_id=i, judge="j", examinee="m", verdict=i % 2, truth=i % 2, run=None, batch=None) for i in range(40)]
+    assert ran(judge_audit, "--binary", write(tmp_path / "v.jsonl", rows), "--fail-fpr", 0.2) == 0
+
+
+def test_the_sample_it_asks_for_settles_it(tmp_path):
+    """Scores that hardly vary: the room left for a rare failure shrinks with n and not with its root."""
+    def go(n, *gate):
+        same = write(tmp_path / "s.jsonl", [dict(item_id=i, score=0.9) for i in range(n)])
+        code = ran(compare, "--old", same, "--new", same, *gate, "--json", tmp_path / "o.json")
+        return code, read(tmp_path / "o.json")["readings"]
+    for gate in (("--margin", 0.02), ("--fail-under", 0.89)):
+        code, readings = go(30, *gate)
+        need = next(r["to_settle"] for r in readings if r["limit"] is not None)
+        assert code == 1 and go(need, *gate)[0] == 0 and go(int(need * 0.95), *gate)[0] == 1
+
+
+def test_a_trailing_comma_is_harmless(tmp_path):
+    for name, text in (("a.csv", "item_id,score\nq1,1,\nq2,0,\n"), ("b.csv", "item_id,score,\nq1,1,\nq2,0,\n")):
+        (tmp_path / name).write_text(text)
+        assert load_rows(str(tmp_path / name)) == [{"item_id": "q1", "score": "1"}, {"item_id": "q2", "score": "0"}]
 
 
 def test_which_score_is_never_a_guess(tmp_path):

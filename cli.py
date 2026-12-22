@@ -28,7 +28,7 @@ import sys
 import pandas as pd
 
 from common import Gates, guarded
-from harness import load_jsonl, load_rubric, score_run
+from harness import load_jsonl, load_rubric, overall_scores, score_run
 from report import (
     category_summary,
     compare_runs,
@@ -38,6 +38,7 @@ from report import (
     validate_judge,
     win_rate,
 )
+from stats import like, mean_ci
 
 EXIT_OK, EXIT_BELOW_THRESHOLD, EXIT_BAD_INPUT = 0, 1, 2
 
@@ -138,7 +139,9 @@ def main(argv=None) -> int:
         value, low, high, n = run_interval(df, rubric, name)
         results["overall"][name] = round(value, 4)
         results["overall_ci"][name] = {"low": low, "high": high, "n_tasks": n}
-        gates.add("mean weighted score", name, value, low, high, "--fail-under", "floor", n=n, unit="tasks")
+        scores = overall_scores(df[df["run"] == name], rubric)
+        gates.add("mean weighted score", name, value, low, high, "--fail-under", "floor", n=n, unit="tasks",
+                  at=lambda k, scores=scores: mean_ci(like(scores, k)))
 
     if not args.quiet:
         print("=" * 62)

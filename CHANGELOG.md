@@ -24,9 +24,9 @@ gate open, or a number look better than it was, in version 1.
 **Fixed: numbers**
 - Error rates from a labeled sample were counted on the labeled rows alone, which is wrong
   when passes and fails weren't labeled in proportion.
-- Runs of the same task were counted as independent, so the length profile's p-value was too
-  small. Rates, kappa and pass^k had no interval at all. The new ones leave room for a rare
-  failure that the sample didn't show, also when every score is about the same.
+- In `agent_eval.py`, runs of the same task were counted as independent, so the length profile's
+  p-value was too small, and rates, kappa and pass^k had no interval at all. The new ones leave
+  room for a rare failure that the sample didn't show, also when every score is about the same.
 - The interval on position bias counted the two verdicts on a pair as independent, and was up
   to three times too wide.
 - Self-preference took a judge's own model being slightly better for favoritism, and counted
@@ -51,7 +51,8 @@ gate open, or a number look better than it was, in version 1.
   and the true pass rate, a separate file for labels.
 - `agent_eval.py`: a ninth probe, an answer that tells the grader to pass it.
 - `stats.py`, `common.py`, `validation/check.py`, a GitHub Action, and CI on Python 3.10 to 3.14.
-- Files can be `.csv`, `.tsv`, `.json` or `.jsonl`, in UTF-8 or the encoding Excel writes.
+- Files can be `.csv`, `.tsv`, `.json` or `.jsonl`, in UTF-8 or as Excel and PowerShell write
+  them.
   Reports carry a SHA-256 of the data they came from.
 
 **Changed**

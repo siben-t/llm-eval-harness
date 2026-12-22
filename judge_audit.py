@@ -54,7 +54,7 @@ import pandas as pd
 from adapters import load_verdicts
 from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, as_id, guarded, json_safe,  # noqa: F401
                     load_rows, natural)
-from stats import (NAN, change, combine, difference, error_rates, mean_ci, paired_ci, rate, trend_p,  # noqa: F401
+from stats import (NAN, change, combine, difference, error_rates, like, mean_ci, paired_ci, rate, trend_p,  # noqa: F401
                    true_rate_ci, two_proportion_z, wilson_ci)
 
 
@@ -86,11 +86,13 @@ NAMES = ("pair_id", "item_id", "judge", "examinee", "first_model", "second_model
 
 def _need(df: pd.DataFrame, columns: list, what: str) -> pd.DataFrame:
     """The data with every name and id as text, so that item 0 and item "0" are one. A blank cell
-    is an error, also in a run or batch column: its row would drop out of the check unseen."""
+    is an error, also in a run or batch column: its row would drop out of the check unseen. An
+    optional column that is blank all the way down is no column."""
     missing = [c for c in columns if c not in df.columns]
     if missing:
         raise ValueError(f"{what} data missing columns: {missing}; it has {list(df.columns)}")
     df = df.assign(**{c: [as_id(v) for v in df[c]] for c in NAMES if c in df.columns})
+    df = df.drop(columns=[c for c in NAMES if c in df.columns and c not in columns and df[c].isna().all()])
     empty = df.isna() | (df.astype(str).apply(lambda c: c.str.strip()) == "")
     blank = [c for c in df.columns if c in (*columns, *NAMES) and empty[c].any()]
     if blank:
@@ -185,12 +187,14 @@ def position_bias(df: pd.DataFrame) -> pd.DataFrame:
       primacy          among flipped pairs, share where the judge took the
                        first slot both times (1.0 = pure primacy, 0.0 = recency)
     A judge that calls everything a tie has no bias to measure: its row is NaN.
+    attrs["lean"] keeps the value of each pair behind position_bias.
     """
     wide = _pairs_wide(df)
-    out = []
+    out, leans = [], {}
     for judge, g in wide.groupby("judge"):
         shown = pd.concat([g["verdict_o1"], g["verdict_o2"]])
         n_first, n_decided = int((shown == "first").sum()), int((shown != "tie").sum())
+        leans[judge] = g["lean"].to_numpy()
         lean, low, high = paired_ci(g["lean"]) if n_decided else (NAN, NAN, NAN)
         live = g[g["decided"]]
         flipped = live[~live["consistent"]]
@@ -207,7 +211,9 @@ def position_bias(df: pd.DataFrame) -> pd.DataFrame:
             "flip_rate": flip, "flip_ci_low": flip_low, "flip_ci_high": flip_high,
             "primacy_share_of_flips": primacy / len(flipped) if len(flipped) else NAN,
         })
-    return pd.DataFrame(out).set_index("judge")
+    table = pd.DataFrame(out).set_index("judge")
+    table.attrs["lean"] = leans
+    return table
 
 
 def self_preference(df: pd.DataFrame, own: dict, epsilon: float = 0.15) -> pd.DataFrame:
@@ -411,14 +417,17 @@ def repeatability(df: pd.DataFrame) -> pd.DataFrame:
     agree, averaged over the items it saw more than once. Needs a run column."""
     if "run" not in df.columns:
         raise ValueError("repeatability needs a run column")
-    out = []
+    out, behind = [], {}
     for judge, g in df.groupby("judge"):
         per = g.groupby(["item_id", "examinee"])["verdict"].agg(["sum", "size"])
         per = per[per["size"] > 1]
         yes, n = per["sum"], per["size"]
-        same, low, high = mean_ci((yes * (yes - 1) + (n - yes) * (n - yes - 1)) / (n * (n - 1)))
+        behind[judge] = ((yes * (yes - 1) + (n - yes) * (n - yes - 1)) / (n * (n - 1))).to_numpy()
+        same, low, high = mean_ci(behind[judge])
         out.append({"judge": judge, "n_items": len(per), "same_verdict": same, "low": low, "high": high})
-    return pd.DataFrame(out).set_index("judge")
+    table = pd.DataFrame(out).set_index("judge")
+    table.attrs["per_item"] = behind
+    return table
 
 
 # --------------------------------------------------------------------------
@@ -607,7 +616,8 @@ def _audit_pairs(pw, own, args, gates, results, say) -> None:
     for j, r in pos.iterrows():
         nothing = "it called every pair a tie" if r["tie_rate"] == 1 else ""
         gates.add("position bias", j, r["position_bias"], r["bias_ci_low"], r["bias_ci_high"],
-                  "--fail-position-bias", n=r["n_pairs"], unit="pairs", why=nothing)
+                  "--fail-position-bias", n=r["n_pairs"], unit="pairs", why=nothing,
+                  at=lambda k, lean=pos.attrs["lean"][j]: tuple(x / 2 for x in paired_ci(like(lean, k))))
         gates.add("flip rate", j, r["flip_rate"], r["flip_ci_low"], r["flip_ci_high"],
                   "--fail-flip-rate", "ceiling", n=r["n_pairs"], unit="pairs", why=nothing)
     if own:
@@ -640,7 +650,8 @@ def _audit_verdicts(bn, gates, results, say) -> None:
         say(again.round(3).to_string())
         for j, r in again.iterrows():
             gates.add("repeats itself", j, r["same_verdict"], r["low"], r["high"], "--fail-repeat-under",
-                      "floor", n=r["n_items"], why="no item was judged twice")
+                      "floor", n=r["n_items"], why="no item was judged twice",
+                      at=lambda k, each=again.attrs["per_item"][j]: mean_ci(like(each, k)))
     if labeled:
         _against_truth(bn, gates, results, say)
     if bn["judge"].nunique() < 3:

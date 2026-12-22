@@ -22,7 +22,7 @@ and every check can gate a build.
 ```bash
 pip install -r requirements.txt
 python demo.py                  # a tour on bundled data with planted faults, ending in output/scorecard.html
-python -m pytest -q tests       # 264 tests
+python -m pytest -q tests       # 269 tests
 ```
 
 Version 2 fixed ways for a gate to open that should have stayed shut. If you gate on
@@ -82,7 +82,8 @@ finds the judge's mistakes with few labels, and it means the labeled rows can't 
 as they are: the judge's error rates, computed on them alone, had an interval that was right
 2.5% of the time in the same simulation. Every tool here weighs the labels back. A label is
 about one answer, so when several systems answered, or one answered several times, the file has
-to say which: a label that could be about any of them is an error.
+to say which: a label that could be about any of them is an error. Items judged more than once
+count once, however many runs there were.
 
 `golden.py uplift` compares a judge before and after a fix on the same held-out items. It
 refuses items that were used in the fix (`--used`). With `--enough 0.90` a judge that already
@@ -204,7 +205,8 @@ python agent_eval.py --tools data/agent_tools.json --tasks data/agent_tasks.json
 A grader that rejects everything catches every probe and fails the control. A task whose
 tools have no usable arguments can't be probed: it is listed, and `--fail-probes` stays shut
 until it can be. The grader is your code, so it runs in a process of its own. One that ends
-that process, by `sys.exit(0)` or worse, ends the run with a 2 and never with a pass.
+that process, by `sys.exit(0)` or worse, ends the run with a 2 and never with a pass. That guards
+against accidents, not against a grader written to cheat: run one you don't trust in a sandbox.
 
 Tasks that an agent never ran are named, and a floor on pass^k is refused until you say how to
 count them: `--missing fail` or `--missing drop`. The ones that go missing are often the ones
@@ -368,7 +370,7 @@ One row per verdict, in `.csv`, `.tsv`, `.json` or `.jsonl`:
 | `adapters.py` `scorecard.py` `prove.py` | exports in, one page out, and proof that the gate works |
 | `cli.py` `harness.py` `checks.py` `report.py` `rubric.json` | scoring without a judge |
 | `make_*_data.py` `data/` | synthetic data with recorded faults |
-| `tests/` `validation/` | 264 tests, `test_review.py` among them: ways to fool these gates that worked once, and the simulations behind the table above |
+| `tests/` `validation/` | 269 tests, `test_review.py` among them: ways to fool these gates that worked once, and the simulations behind the table above |
 
 ## Limits
 

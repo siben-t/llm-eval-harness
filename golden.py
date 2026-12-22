@@ -31,8 +31,8 @@ import pandas as pd
 
 from adapters import load_verdicts
 from common import EXIT_OK, Gates, as_binary, as_id, guarded, load_rows
-from compare import paired_change
-from stats import cohen_kappa, mean_ci, rate, true_rate_ci
+from compare import at_size, paired_change
+from stats import NAN, cohen_kappa, corrected_rate, like, mean_ci, rate
 
 BLANK = "truth"
 
@@ -98,31 +98,43 @@ def attach_labels(rows: list, labels: list) -> pd.DataFrame:
     return df.drop(columns="truth", errors="ignore").merge(lab, on=keys, how="left")
 
 
-def true_rate(verdict: pd.Series, truth: pd.Series) -> dict:
+def true_rate(verdict: pd.Series, truth: pd.Series, item: pd.Series = None) -> dict:
     """The judge's pass rate, the real one, and how the judge errs, from verdicts on every item
-    and labels on some."""
-    passed, failed = truth[verdict == 1].dropna(), truth[verdict == 0].dropna()
-    n1, n0 = int((verdict == 1).sum()), int((verdict == 0).sum())
-    says = rate(n1, n1 + n0)
-    truly = true_rate_ci(n1, n0, len(passed), int(passed.sum()), len(failed), int(failed.sum()))
-    good, missed = rate(int(passed.sum()), len(passed)), rate(int(failed.sum()), len(failed))
-    share = n1 / (n1 + n0)
+    and labels on some. `item` says which rows are about the same item. When some are, the
+    item is the unit: ten verdicts on one item don't make ten items, labeled or not."""
+    again = item is not None and item.duplicated().any()
+
+    def share_of(hit: pd.Series, among: pd.Series) -> tuple:
+        if not among.any():
+            return (NAN,) * 3
+        if not again:
+            return rate(int(hit[among].sum()), int(among.sum()))
+        per = hit[among].astype(float).groupby(item[among]).agg(["mean", "size"])
+        return mean_ci(per["mean"], per["size"])
+    known = truth.notna()
+    passed, failed = known & (verdict == 1), known & (verdict == 0)
+    says = share_of(verdict == 1, verdict.notna())
+    good, missed = share_of(truth == 1, passed), share_of(truth == 1, failed)
+    truly, share = corrected_rate(says, good, missed), says[0]
     table = (share * good[0], share * (1 - good[0]), (1 - share) * missed[0], (1 - share) * (1 - missed[0]))
-    return {"n": n1 + n0, "n_labeled": len(passed) + len(failed),
+    return {"n": len(verdict), "n_labeled": int(known.sum()),
+            "n_items": int(item.nunique()) if again else len(verdict),
+            "n_items_labeled": int(item[known].nunique()) if again else int(known.sum()),
             "judge_says": says[0], "says_low": says[1], "says_high": says[2],
             "truly": truly[0], "truly_low": truly[1], "truly_high": truly[2],
             "good_among_passed": good[0], "good_among_passed_low": good[1], "good_among_passed_high": good[2],
             "good_among_failed": missed[0], "good_among_failed_low": missed[1], "good_among_failed_high": missed[2],
-            "labeled_passed": len(passed), "labeled_failed": len(failed), "kappa": cohen_kappa(*table)}
+            "labeled_passed": int(passed.sum()), "labeled_failed": int(failed.sum()), "kappa": cohen_kappa(*table)}
 
 
 # --------------------------------------------------------------------------
 # uplift
 # --------------------------------------------------------------------------
 
-def uplift(golden: list, before: list, after: list, used=()) -> dict:
-    """Agreement with the golden answer before and after, on the same items. An item used while
-    fixing the rubric can't also test it, so any overlap with `used` is an error.
+def uplift(golden: list, before: list, after: list, used=()) -> tuple:
+    """(summary, one row per item) of the agreement with the golden answer before and after, on the
+    same items. An item used while fixing the rubric can't also test it, so any overlap with
+    `used` is an error.
 
     Draw the held-out items at random. A set made of the items the old judge got wrong makes
     any new judge look better, even one that is worse everywhere else."""
@@ -149,7 +161,7 @@ def uplift(golden: list, before: list, after: list, used=()) -> dict:
     _, after_low, after_high = mean_ci(both["after"])
     return {**paired_change(both["before"], both["after"]), "before_low": low, "before_high": high,
             "after_low": after_low, "after_high": after_high,
-            "kappa_before": joined["before_kappa"], "kappa_after": joined["after_kappa"]}
+            "kappa_before": joined["before_kappa"], "kappa_after": joined["after_kappa"]}, both
 
 
 # --------------------------------------------------------------------------
@@ -210,8 +222,9 @@ def _truth(args, say) -> int:
     if "examinee" not in df.columns:
         df["examinee"] = "all items"
     for name, g in df.groupby("examinee"):
-        r = results["rates"][name] = true_rate(g["verdict"], g["truth"])
-        say(f"\n{name}: {r['n']} items, {r['n_labeled']} checked by a person")
+        r = results["rates"][name] = true_rate(g["verdict"], g["truth"], g["item_id"])
+        say(f"\n{name}: {r['n_items']} items, {r['n_items_labeled']} checked by a person"
+            + (f"   ({r['n']} verdicts: the item is the unit)" if r["n"] > r["n_items"] else ""))
         say(f"  the judge says   {r['judge_says']:.1%}   [{r['says_low']:.1%}, {r['says_high']:.1%}]")
         say(f"  it is really     {r['truly']:.1%}   [{r['truly_low']:.1%}, {r['truly_high']:.1%}]")
         for side, words in (("passed", "of those it passed, truly good"), ("failed", "of those it failed, truly good")):
@@ -219,9 +232,9 @@ def _truth(args, say) -> int:
             say(f"  {words}   " + (f"{r[key]:.1%}   [{r[key + '_low']:.1%}, {r[key + '_high']:.1%}]   {n} checked"
                                    if n else "nobody checked, so it could be anything from 0% to 100%"))
         gates.add("true pass rate", name, r["truly"], r["truly_low"], r["truly_high"], "--floor", "floor",
-                  n=r["n_labeled"], unit="labels")
+                  n=r["n_items_labeled"], unit="labels" if r["n"] == r["n_items"] else "labeled items")
         gates.add("pass rate the judge reports", name, r["judge_says"], r["says_low"], r["says_high"], None, "floor",
-                  n=r["n"])
+                  n=r["n_items"])
     return gates.close(results, say, args.json)
 
 
@@ -233,7 +246,7 @@ def _uplift(args, say) -> int:
         raise ValueError(f"{args.used}: {used.count(None)} row(s) have no item_id, so nothing shows that the golden items "
                          "are held out")
     gates = Gates({"--margin": args.margin, "--enough": args.enough}, args.monitor)
-    r = uplift(load_rows(args.golden), _verdicts(args.before, args), _verdicts(args.after, args), used)
+    r, both = uplift(load_rows(args.golden), _verdicts(args.before, args), _verdicts(args.after, args), used)
     say(f"{r['n']} held-out items" + (f", none of them among the {len(used)} used in the rewrite" if used else ""))
     say(f"  matches the golden answer   before {r['old']:.1%}   after {r['new']:.1%}   change {r['change']:+.1%} "
         f"[{r['low']:+.1%}, {r['high']:+.1%}]")
@@ -244,10 +257,11 @@ def _uplift(args, say) -> int:
         say(f"  it already agreed with the golden set at {args.enough:.0%} or better before, so no uplift is needed;\n"
             "  after the fix it must still do so")
     gates.limits.pop("--margin" if enough else "--enough", None)
-    gates.add("agreement before the fix", who, r["old"], r["before_low"], r["before_high"], "--enough", "floor", n=r["n"])
-    gates.add("agreement after the fix", who, r["new"], r["after_low"], r["after_high"], "--enough", "floor", n=r["n"])
+    for when, value in (("before", r["old"]), ("after", r["new"])):
+        gates.add(f"agreement {when} the fix", who, value, r[f"{when}_low"], r[f"{when}_high"], "--enough", "floor",
+                  n=r["n"], at=lambda k, x=both[when]: mean_ci(like(x, k)))
     gates.add("uplift on held-out items", who, r["change"], r["low"], r["high"], "--margin", "floor", n=r["n"], p=r["p"],
-              signed=True)
+              signed=True, at=at_size(both["before"], both["after"]))
     return gates.close({"uplift": r, "already_enough": enough}, say, args.json)
 
 

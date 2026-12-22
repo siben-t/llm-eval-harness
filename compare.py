@@ -32,7 +32,7 @@ import pandas as pd
 
 from adapters import load_results, parse_map
 from common import Gates, guarded
-from stats import Z_95, mean_ci, paired_ci, sign_test
+from stats import Z_95, like, mean_ci, paired_ci, sign_test
 
 
 def item_scores(rows: list, what: str, missing: str = "error") -> pd.DataFrame:
@@ -69,13 +69,22 @@ def pair_up(old: pd.DataFrame, new: pd.DataFrame, missing: str = "error") -> tup
     return (joined.fillna(0.0) if missing == "fail" else joined.dropna()), len(alone)
 
 
+def z_for(looks: int) -> float:
+    return Z_95 if looks <= 1 else statistics.NormalDist().inv_cdf(1 - 0.025 / looks)
+
+
+def at_size(old, new, looks: int = 1):
+    """What the interval on the change would be with k items like these."""
+    d = pd.Series(new, dtype=float).to_numpy() - pd.Series(old, dtype=float).to_numpy()
+    return lambda k: paired_ci(like(d, k), z_for(looks))
+
+
 def paired_change(old, new, looks: int = 1) -> dict:
     """The change from old to new on matched items. `looks` widens the interval when this is
     one of several comparisons made at once, so that 95% covers all of them together."""
     d = pd.Series(new, dtype=float).to_numpy() - pd.Series(old, dtype=float).to_numpy()
     wins, losses = int((d > 1e-9).sum()), int((d < -1e-9).sum())
-    z = Z_95 if looks <= 1 else statistics.NormalDist().inv_cdf(1 - 0.025 / looks)
-    value, low, high = paired_ci(d, z)
+    value, low, high = paired_ci(d, z_for(looks))
     return {"n": len(d), "old": float(pd.Series(old, dtype=float).mean()),
             "new": float(pd.Series(new, dtype=float).mean()), "change": value, "low": low, "high": high,
             "wins": wins, "losses": losses, "ties": len(d) - wins - losses, "p": sign_test(wins, losses)}
@@ -130,7 +139,7 @@ def main(argv=None) -> int:
         f"[{total['low']:+.3f}, {total['high']:+.3f}]   {verdict(total)}")
     say(f"  {total['wins']} better, {total['losses']} worse, {total['ties']} the same   exact p = {total['p']:.4f}")
     gates.add("new minus old", "all items", total["change"], total["low"], total["high"], "--margin", "floor",
-              n=total["n"], p=total["p"], signed=True, margin=True)
+              n=total["n"], p=total["p"], signed=True, margin=True, at=at_size(pairs["old"], pairs["new"]))
     if args.by:
         labels = old[args.by].combine_first(new[args.by]).reindex(pairs.index)
         if labels.isna().any():
@@ -143,10 +152,12 @@ def main(argv=None) -> int:
             say(f"  {name:<24}{c['n']:>5}   {c['old']:.3f} -> {c['new']:.3f}   {c['change']:+.3f} "
                 f"[{c['low']:+.3f}, {c['high']:+.3f}]   {verdict(c)}")
             gates.add("new minus old", name, c["change"], c["low"], c["high"],
-                      "--margin-by", "floor", n=c["n"], p=c["p"], signed=True, margin=True)
+                      "--margin-by", "floor", n=c["n"], p=c["p"], signed=True, margin=True,
+                      at=at_size(g["old"], g["new"], len(groups)))
     if args.fail_under is not None:
         value, low, high = mean_ci(pairs["new"])
-        gates.add("mean score", "new", value, low, high, "--fail-under", "floor", n=len(pairs))
+        gates.add("mean score", "new", value, low, high, "--fail-under", "floor", n=len(pairs),
+                  at=lambda k: mean_ci(like(pairs["new"], k)))
     return gates.close(results, say, args.json)
 
 

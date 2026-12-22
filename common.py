@@ -42,12 +42,15 @@ _NOTE = "EVAL_VERDICT_FILE"     # where a command in a process of its own leaves
 
 
 def read_text(path: str) -> str:
-    """UTF-8, or the Windows encoding that Excel still writes. Line ends are left alone."""
+    """UTF-8, or what Windows still writes: UTF-16 from PowerShell, cp1252 from Excel. Line ends are
+    left alone."""
     if not os.path.exists(path):
         raise ValueError(f"no such file: {path}")
     with open(path, "rb") as f:
         raw = f.read()
     _read[os.path.abspath(path)] = hashlib.sha256(raw).hexdigest()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16")
     try:
         return raw.decode("utf-8-sig")
     except UnicodeDecodeError:
@@ -58,17 +61,7 @@ def load_rows(path: str) -> list:
     """A list of dicts from .jsonl, .json, .csv or .tsv. Blank CSV cells are left out of the row."""
     kind, text = os.path.splitext(path)[1].lower(), read_text(path)
     if kind in (".csv", ".tsv"):
-        reader = csv.DictReader(io.StringIO(text, newline=""), delimiter="\t" if kind == ".tsv" else ",")
-        names, rows = reader.fieldnames or [], []
-        twice = sorted({c for c in names if c and names.count(c) > 1})
-        if twice:
-            raise ValueError(f"{path}: two columns are called {twice[0]!r}")
-        for r in reader:
-            if r.get(None):                     # a comma that lost its quotes: every cell after it is shifted
-                raise ValueError(f"{path} line {reader.line_num}: {len(names) + len(r[None])} cells under "
-                                 f"{len(names)} column names")
-            rows.append({k: v for k, v in r.items() if v not in (None, "")})
-        rows = [r for r in rows if r]
+        rows = _table(text, path, "\t" if kind == ".tsv" else ",")
     elif kind == ".json":
         rows = _parse(text, path, None)
         if isinstance(rows, dict):              # {"events": [...]}: the one list inside is the table
@@ -86,6 +79,25 @@ def load_rows(path: str) -> list:
     return rows
 
 
+def _table(text: str, path: str, sep: str) -> list:
+    """Strict, because the csv module guesses: a comma that lost its quotes moves the rest of the
+    row one column on, and a quote that never closes swallows every row after it."""
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=sep, strict=True)
+    try:
+        names, rows = reader.fieldnames or [], []
+        twice = sorted({c for c in names if c and names.count(c) > 1})
+        if twice:
+            raise ValueError(f"{path}: two columns are called {twice[0]!r}")
+        for r in reader:
+            if any(r.get(None) or ()):
+                raise ValueError(f"{path} line {reader.line_num}: {len(names) + len(r[None])} cells under "
+                                 f"{len(names)} column names")
+            rows.append({k: v for k, v in r.items() if k is not None and v not in (None, "")})
+    except csv.Error as exc:
+        raise ValueError(f"{path} line {reader.line_num}: {exc}") from None
+    return [r for r in rows if r]
+
+
 def _parse(text: str, path: str, line):
     try:
         return json.loads(text)
@@ -95,14 +107,15 @@ def _parse(text: str, path: str, line):
 
 
 def as_id(value):
-    """An id as text, or None if blank: 7 in one file, 7.0 from a spreadsheet and "7" are one item."""
+    """An id as text, or None if blank. 7, "7" and the 7.0 that pandas writes for it when another
+    row has a blank there are one item."""
     if isinstance(value, (dict, list)):
         raise ValueError(f"an id must be text or a number, got {str(value)[:60]}")
     if value is None or value != value:
         return None
     if isinstance(value, float) and value.is_integer():
         value = int(value)
-    return str(value).strip() or None
+    return re.sub(r"^(-?\d+)\.0+$", r"\1", str(value).strip()) or None
 
 
 def as_binary(value, threshold: float = None):
@@ -150,14 +163,26 @@ def state_of(value, low, high, limit, kind: str) -> str:
     return "verified" if settled else "not settled" if fine else "blocked"
 
 
-def to_settle(value, low, high, limit, kind: str, n) -> int:
+def to_settle(value, low, high, limit, kind: str, n, at=None) -> int:
     """About how many units in all would settle an unsettled reading, if the estimate holds.
-    An interval shrinks with the square root of the sample; for a rate, how wide it is also
-    depends on how near the limit is to 0 or 1. None when no sample would settle it."""
+    None when no sample would.
+
+    `at(k)` gives the interval that k units like these would have, and then it is looked up.
+    Without it: an interval shrinks with the square root of the sample, and for a rate how wide
+    it is also depends on how near the limit is to 0 or 1."""
     reaches = {"floor": [(low, value - low, value - limit)], "ceiling": [(high, high - value, limit - value)],
                "within": [(None, value - low, value + limit), (None, high - value, limit - value)]}[kind]
     if not n or any(room <= 0 for _, _, room in reaches):
         return None
+    if at is not None:
+        few, many = n, 2 * n
+        while many <= 1_000_000 and state_of(*at(many), limit, kind) != "verified":
+            few, many = many, 2 * many
+        while many - few > max(1, few // 100):
+            mid = (few + many) // 2
+            few, many = (few, mid) if state_of(*at(mid), limit, kind) == "verified" else (mid, many)
+        if many <= 1_000_000:
+            return many
     need = 0.0
     for end, reach, room in reaches:
         ratio = (reach / room) ** 2
@@ -183,11 +208,11 @@ class Gates:
 
     def add(self, check: str, subject: str, value, low, high, gate: str = None, kind: str = "within",
             n: int = None, unit: str = "items", p: float = None, note: str = "", why: str = "",
-            signed: bool = None, margin: bool = False) -> dict:
+            signed: bool = None, margin: bool = False, at=None) -> dict:
         """One reading. `n` is the number of independent units behind it and `unit` names them.
         `note` is a detail to print when it is blocked, `why` the reason when there was nothing
         to measure. A signed reading is a difference, printed with its plus or minus. With
-        `margin` the limit says how far below zero is still fine."""
+        `margin` the limit says how far below zero is still fine. `at`: see to_settle."""
         limit = self.limits.get(gate)
         self.answered.add(gate)
         if margin and limit is not None:
@@ -201,7 +226,7 @@ class Gates:
         if limit is not None:
             r["fails"] = r["state"] != "verified" and (not self.monitor or self._proven(r))
             if r["state"] == "not settled":
-                r["to_settle"] = to_settle(value, low, high, limit, kind, n)
+                r["to_settle"] = to_settle(value, low, high, limit, kind, n, at)
         self.readings.append(r)
         return r
 

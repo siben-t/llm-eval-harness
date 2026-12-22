@@ -108,6 +108,13 @@ def paired_ci(differences, z: float = Z_95) -> tuple:
             min(1.0, max(centre + half, 1 - 2 * _lowest_mean((1 - d) / 2, one, n, z))))
 
 
+def like(values, n: int) -> np.ndarray:
+    """n scores with the same spread as these: what a sample of that size looks like if nothing
+    changes. For working out how big a sample would settle a question."""
+    v = np.sort(np.asarray(values, dtype=float))
+    return v[((np.arange(n) + 0.5) * len(v) / n).astype(int)]
+
+
 def combine(parts) -> tuple:
     """(value, low, high) for a sum of independent estimates, given as
     [(coefficient, estimate, low, high), ...].
@@ -291,14 +298,19 @@ def true_rate_ci(passed: int, failed: int, passed_labeled: int, passed_right: in
     pick overall, so checking 25 passes and 25 fails is a good plan. A verdict nobody checked
     contributes an unknown between 0 and 1, and the interval says so.
     """
-    n = passed + failed
-    if n == 0:
+    if passed + failed == 0:
         return (NAN, NAN, NAN)
+    return corrected_rate(rate(passed, passed + failed), rate(passed_right, passed_labeled),
+                          rate(failed_wrong, failed_labeled))
+
+
+def corrected_rate(share: tuple, good: tuple, miss: tuple) -> tuple:
+    """The same from three shares, each as (rate, low, high): passed, good among passed, good
+    among failed. For rows that aren't independent, whose intervals come from mean_ci."""
     known = [(0.0, 0.0, 0.0), (1.0, 1.0, 1.0)]          # unchecked: it could be either extreme
-    goods = [rate(passed_right, passed_labeled)] if passed_labeled else known if passed else known[:1]
-    misses = [rate(failed_wrong, failed_labeled)] if failed_labeled else known if failed else known[:1]
-    results = [_mix(rate(passed, n), g, m) for g in goods for m in misses]
-    values, lows, highs = zip(*results)
+    goods = [good] if good[0] == good[0] else known if share[0] > 0 else known[:1]
+    misses = [miss] if miss[0] == miss[0] else known if share[0] < 1 else known[:1]
+    values, lows, highs = zip(*(_mix(share, g, m) for g in goods for m in misses))
     return (sum(values) / len(values), min(lows), max(highs))
 
 

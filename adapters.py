@@ -124,7 +124,10 @@ def _promptfoo_rows(records: list) -> list:
 def _promptfoo_csv(path: str):
     if os.path.splitext(path)[1].lower() != ".csv":
         return None
-    table = list(csv.reader(io.StringIO(read_text(path), newline="")))
+    try:
+        table = list(csv.reader(io.StringIO(read_text(path), newline=""), strict=True))
+    except csv.Error as exc:
+        raise ValueError(f"{path}: {exc}") from None
     if not table or "Status" not in table[0] or not any(h.startswith("[") for h in table[0]):
         return None
     header = table[0]

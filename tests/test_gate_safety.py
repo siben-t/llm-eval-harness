@@ -173,6 +173,8 @@ def test_files_as_people_save_them(tmp_path):
     assert load_rows(str(tmp_path / "b.csv")) == [{"item_id": "1", "note": "caf\u00e9"}, {"item_id": "2"}]
     (tmp_path / "c.csv").write_bytes('item_id,note\n1,"two\nlines"\n'.encode("utf-8-sig"))
     assert load_rows(str(tmp_path / "c.csv")) == [{"item_id": "1", "note": "two\nlines"}]
+    (tmp_path / "p.jsonl").write_bytes('{"a": "caf\u00e9"}\r\n{"a": 2}\r\n'.encode("utf-16"))      # PowerShell's >
+    assert load_rows(str(tmp_path / "p.jsonl")) == [{"a": "caf\u00e9"}, {"a": 2}]
     (tmp_path / "d.json").write_text('{"events": [{"a": 1}], "cursor": null}')
     assert load_rows(str(tmp_path / "d.json")) == [{"a": 1}]
     for name, text in (("e.jsonl", '{"a": 1}\n{"a": '), ("f.jsonl", ""), ("g.jsonl", "[1]\n"), ("h.json", "{}")):
