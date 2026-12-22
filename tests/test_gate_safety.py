@@ -171,7 +171,7 @@ def test_files_as_people_save_them(tmp_path):
     assert load_rows(str(tmp_path / "a.jsonl")) == [{"x": odd}]
     (tmp_path / "b.csv").write_bytes("item_id,note\n1,caf\u00e9\n2,\n".encode("cp1252"))
     assert load_rows(str(tmp_path / "b.csv")) == [{"item_id": "1", "note": "caf\u00e9"}, {"item_id": "2"}]
-    (tmp_path / "c.csv").write_text('item_id,note\n1,"two\nlines"\n', encoding="utf-8-sig")
+    (tmp_path / "c.csv").write_bytes('item_id,note\n1,"two\nlines"\n'.encode("utf-8-sig"))
     assert load_rows(str(tmp_path / "c.csv")) == [{"item_id": "1", "note": "two\nlines"}]
     (tmp_path / "d.json").write_text('{"events": [{"a": 1}], "cursor": null}')
     assert load_rows(str(tmp_path / "d.json")) == [{"a": 1}]

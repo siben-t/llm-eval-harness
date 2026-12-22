@@ -2,3 +2,5 @@
 * text=auto
 # exports kept byte for byte as the tools wrote them
 tests/fixtures/* -text
+# the same bytes on every system, so that a report's fingerprint of the data is the same too
+data/* -text
