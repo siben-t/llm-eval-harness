@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "2.1.0"
+VERSION = "2.1.1"
 EXIT_OK, EXIT_FAIL, EXIT_BAD_INPUT = 0, 1, 2
 YES = {"1", "1.0", "true", "pass", "passed", "yes", "y", "correct", "success", "good"}
 NO = {"0", "0.0", "false", "fail", "failed", "no", "n", "incorrect", "failure", "bad"}

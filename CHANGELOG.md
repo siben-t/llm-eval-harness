@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.1.1 (2026-12-21)
+
+- `compare.py` refused two files that hold the same tests when some inputs were in them more often
+  than others.
+
 ## 2.1 (2026-12-21)
 
 **Fixed: gates that opened when they shouldn't**

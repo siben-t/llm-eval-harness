@@ -79,6 +79,8 @@ def pair_up(old: pd.DataFrame, new: pd.DataFrame, missing: str = "error") -> tup
     times = (ran_new / full).sort_values(ascending=False)       # how often the new side ran an item for each run it had before
     rule = times.mode().min() if missing == "drop" else times.iloc[len(times) // 10]       # the usual, or what a tenth reach
     due = (full * rule).round().clip(lower=1).astype(int)
+    if (ran_new / ran_old).nunique() == 1:                      # the same tests on both sides, however often each is there
+        full, due = ran_old, ran_new
     short, extra = {"old": ran_old < full, "new": ran_new < due}, ran_new > due
     if missing == "error" and (short["old"] | short["new"]).any():
         side = "new" if short["new"].any() else "old"

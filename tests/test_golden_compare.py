@@ -323,3 +323,13 @@ def test_an_item_that_changed_category_is_not_lost_between_the_two(tmp_path):
                                    for i in range(400)])
     for missing in ("error", "fail", "drop"):
         assert ran(compare.main, "--old", a, "--new", b, "--by", "cat", "--margin-by", 0.05, "--missing", missing) == 2
+
+
+def test_the_same_suite_twice_is_no_shortfall(tmp_path):
+    """A hundred inputs are tests in two categories and a hundred in one."""
+    rows = [dict(item_id=f"q{i}", cat=c, score=1) for i in range(200) for c in ("ab" if i < 100 else "a")]
+    a, b = table(tmp_path / "a.csv", rows), table(tmp_path / "b.csv", rows)
+    gone = table(tmp_path / "c.csv", [r for r in rows if r != rows[1]])
+    for by in ([], ["--by", "cat", "--margin-by", 0.06]):
+        assert ran(compare.main, "--old", a, "--new", b, "--margin", 0.05, *by) == 0
+        assert ran(compare.main, "--old", a, "--new", gone, "--margin", 0.05, *by) == 2          # and one row less is

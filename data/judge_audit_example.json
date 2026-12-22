@@ -367,9 +367,9 @@
       "FPR_strongest": 0.26865671641791045,
       "FPR_weakest": 0.14166666666666666,
       "strong_minus_weak": 0.12699004975124378,
-      "gap_ci_low": 0.06262143557309205,
-      "gap_ci_high": 0.19770859253772777,
-      "gap_p_value": 0.0002287313688387134,
+      "gap_ci_low": 0.062321683191203264,
+      "gap_ci_high": 0.19787653877747163,
+      "gap_p_value": 0.00024042060647517613,
       "gap_n": 801,
       "FPR_by_examinee": {
         "model_alpha": 0.2687,
@@ -383,6 +383,7 @@
     "judge_alpha": {
       "first_batch": "1",
       "last_batch": "5",
+      "gone": 0,
       "FPR_n": 214,
       "FPR_items": 214,
       "FPR_by_batch": {
@@ -419,6 +420,7 @@
     "judge_beta": {
       "first_batch": "1",
       "last_batch": "5",
+      "gone": 0,
       "FPR_n": 214,
       "FPR_items": 214,
       "FPR_by_batch": {
@@ -455,6 +457,7 @@
     "judge_gamma": {
       "first_batch": "1",
       "last_batch": "5",
+      "gone": 0,
       "FPR_n": 214,
       "FPR_items": 214,
       "FPR_by_batch": {
@@ -1136,7 +1139,7 @@
   },
   "made_by": {
     "tool": "llm-eval-harness",
-    "version": "2.1.0",
+    "version": "2.1.1",
     "inputs": {
       "judge_binary.jsonl": "9e96ca74efff4f73d3e3044e099e4be17f18606e8b06feef8ff49db63b03fc64",
       "judge_pairwise.jsonl": "f2ec61d44eef24e21c58d8e6b80075afda93f149e2a4a1e1bd7bfd8872955d1d"
