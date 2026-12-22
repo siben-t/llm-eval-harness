@@ -82,23 +82,51 @@ def load_rows(path: str) -> list:
 def cells(text: str, sep: str) -> list:
     """The rows of a table, by the usual quoting rules and strictly: a quote that never closes
     would swallow every row after it. One that closes some lines further on does the same more
-    quietly, and shows: every line it swallowed is a whole row as it stands. Tab-separated files
-    are often written without quoting, so there a quote may be just a quote."""
-    lines = [x for x in re.split(r"\r\n|\r|\n", text) if x.strip()]
-    plain = [line.split(sep) for line in lines]
-    whole = len(plain[0]) > 1 and len({len(r) for r in plain}) == 1 if plain else False
-    reader, rows, last = csv.reader(io.StringIO(text, newline=""), delimiter=sep, strict=True), [], 0
+    quietly, and shows, because the lines it swallowed look like rows of this table. Tab-separated
+    files are often written without quoting, so there a quote may be just a quote."""
+    lines = re.split(r"\r\n|\r|\n", text)
+    plain = [x.split(sep) for x in lines if x.strip()]
+    unquoted = sep == "\t" and len({len(r) for r in plain}) == 1           # how Google Sheets writes a .tsv
+    reader, rows, spans, last = csv.reader(io.StringIO(text, newline=""), delimiter=sep, strict=True), [], [], 0
     try:
         for row in reader:
-            if whole and any(row) and reader.line_num - last > 1:
-                raise csv.Error(f"a quote opens there and closes on line {reader.line_num}, with whole rows in between")
+            if any(row):
+                rows.append(row)
+                if reader.line_num > last + 1:
+                    spans.append((last + 1, reader.line_num))
             last = reader.line_num
-            rows.append(row)
     except csv.Error as exc:
-        if whole and sep == "\t":
+        if unquoted:
             return plain
         raise ValueError(f"line {last + 1}: {exc}") from None
-    return [r for r in rows if any(r)]
+    a_row, sure = _row_test(rows, sep) if spans else (None, None)
+    for start, end in spans:
+        if (any if sure else all)(a_row(line) for line in lines[start:end]):
+            if unquoted:
+                return plain
+            raise ValueError(f"line {start}: a quote opens there and closes on line {end}, with whole rows in between. If "
+                             "that is one cell, save the table as .jsonl")
+    return rows
+
+
+def _row_test(rows: list, sep: str) -> tuple:
+    """(does this line look like a row of the table?, is the answer worth much?). Prose has a space
+    after a comma, doesn't begin with something like an id, and doesn't have a verdict where the
+    verdicts are. That last one is what makes the answer worth something."""
+    def shape(cell, digits=False):                  # q17 and q4 look alike, and Then looks like neither
+        text = re.sub(r"[^\W\d_]+(?: [^\W\d_]+)*", "a", cell.strip())
+        return re.sub(r"\d", "9", text) if digits else re.sub(r"\d+", "9", text)
+    width, body = len(rows[0]), [r for r in rows[1:] if len(r) == len(rows[0])]
+    columns = list(zip(*body))
+    few = [c for c in range(1, width) if body and len(set(columns[c])) <= min(12, len(body) / 2)]
+    ids = {shape(v) for v in columns[0]} if body else set()
+    seen = {c: {shape(v, True) for v in columns[c]} for c in few}
+
+    def a_row(line: str) -> bool:
+        got = line.replace('"', "").split(sep)
+        return (len(got) == width > 1 and shape(got[0]) in ids and not any(c[:1] == " " for c in got[1:])
+                and all(shape(got[c], True) in seen[c] for c in few))
+    return a_row, bool(few)
 
 
 def _table(text: str, path: str, sep: str) -> list:

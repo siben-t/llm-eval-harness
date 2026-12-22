@@ -59,15 +59,28 @@ def pick(rows: list, n: int, seed: int = 0) -> list:
 # truth
 # --------------------------------------------------------------------------
 
-def first_run(rows: list) -> list:
-    """The first run of each item, when every run judged the same answer again. Rows whose runs hold
-    different answers, or don't show what they hold, are left alone."""
-    groups = {}
+def one_run(rows: list, labels: list = ()) -> list:
+    """One run of each item whose runs all judged the same answer again: the one its label names, or
+    the first. Items whose runs hold different answers, or don't show what they hold, are left
+    alone. A label on such an item is about the answer, so it is moved to the run that is kept."""
+    groups, named = {}, {}
     for r in rows:
         groups.setdefault((r["item_id"], r.get("examinee"), r.get("judge")), []).append(r)
-    if any(r.get("output") is None or r["output"] != group[0].get("output") for group in groups.values() for r in group):
-        return rows
-    return [min(group, key=lambda r: natural(r.get("run") or "")) for group in groups.values()]
+    for x in labels:
+        if as_id(x.get("run")):
+            named.setdefault((as_id(x.get("item_id")), as_id(x.get("examinee"))), []).append(x)
+    kept = []
+    for (item, examinee, _), group in groups.items():
+        if len(group) > 1 and all(r.get("output") is not None and r["output"] == group[0]["output"] for r in group):
+            about = named.get((item, examinee), named.get((item, None), []))
+            runs = {as_id(x["run"]) for x in about}
+            one = min([r for r in group if r.get("run") in runs] or group, key=lambda r: natural(r.get("run") or ""))
+            for x in about:
+                if any(r.get("run") == as_id(x["run"]) for r in group):
+                    x["run"] = one["run"]
+            group = [one]
+        kept += group
+    return kept
 
 
 def attach_labels(rows: list, labels: list, drawn: bool = True) -> pd.DataFrame:
@@ -94,16 +107,17 @@ def attach_labels(rows: list, labels: list, drawn: bool = True) -> pd.DataFrame:
                 raise ValueError(f"the {what} cover {frame['examinee'].nunique()} examinees and the {other} don't say whose "
                                  "answer each one is about: add an examinee column")
     if "run" in df.columns and "run" not in keys:
-        runs = df[df["item_id"].isin(lab["item_id"])].groupby(
-            ["item_id"] + [c for c in ("examinee", "judge") if c in df.columns], dropna=False)
-        several = int((runs.size() > 1).sum())
-        if several and "output" in df.columns and (runs["output"].nunique(dropna=False) > 1).any():
+        text = df["output"] if "output" in df.columns else pd.Series([None] * len(df), index=df.index, dtype=object)
+        runs = df.assign(output=text)[df["item_id"].isin(lab["item_id"])].groupby(
+            ["item_id"] + [c for c in ("examinee", "judge") if c in df.columns], dropna=False)["output"]
+        answers, unclear = runs.nunique(), (runs.size() > 1) & ((runs.count() < runs.size()) | (runs.nunique() > 1))
+        if (answers > 1).any():
             raise ValueError("some labeled items got another answer in each run, and the labels don't say which one they are "
                              "about: add a run column")
-        if several and drawn and "output" not in df.columns:
-            raise ValueError(f"{several} labeled item(s) have several runs, and the labels don't say which one they are about: "
-                             "add a run column to them. If each run judged the same answer again, leave only the first run in "
-                             "the verdicts, or give them the output column that shows it")
+        if drawn and unclear.any():
+            raise ValueError(f"{int(unclear.sum())} labeled item(s) have several runs, and the labels don't say which one they "
+                             "are about: add a run column to them. If each run judged the same answer again, leave only the "
+                             "first run in the verdicts, or give them the output column that shows it")
     if lab.duplicated(keys).any():
         one = lab[lab.duplicated(keys, keep=False)]
         if one.groupby(keys)["truth"].nunique().max() > 1:
@@ -216,7 +230,7 @@ def _verdicts(path: str, args) -> list:
 def _pick(args, say) -> int:
     if args.n < 2:
         raise ValueError("--n must be at least 2: some of what the judge passed and some of what it failed")
-    rows = first_run(_verdicts(args.verdicts, args))
+    rows = one_run(_verdicts(args.verdicts, args))
     show = [c.strip() for c in args.show.split(",") if c.strip()] if args.show else []
     absent = [c for c in show if not any(c in r for r in rows)]
     if absent:
@@ -236,7 +250,8 @@ def _pick(args, say) -> int:
 
 def _truth(args, say) -> int:
     gates, results = Gates({"--floor": args.floor}, args.monitor), {"rates": {}}
-    df = attach_labels(first_run(_verdicts(args.verdicts, args)), load_rows(args.labels))
+    labels = load_rows(args.labels)
+    df = attach_labels(one_run(_verdicts(args.verdicts, args), labels), labels)
     if "examinee" not in df.columns:
         df["examinee"] = "all items"
     for name, g in df.groupby("examinee"):

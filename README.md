@@ -1,5 +1,7 @@
 # llm-eval-harness
 
+[![tests](https://github.com/siben-t/llm-eval-harness/actions/workflows/tests.yml/badge.svg)](https://github.com/siben-t/llm-eval-harness/actions/workflows/tests.yml)
+
 Your eval says 87%. This checks whether the thing that gave the 87% can be trusted: the LLM
 judge, the grader, or the sample behind it.
 
@@ -22,7 +24,7 @@ and every check can gate a build.
 ```bash
 pip install -r requirements.txt
 python demo.py                  # a tour on bundled data with planted faults, ending in output/scorecard.html
-python -m pytest -q tests       # 272 tests
+python -m pytest -q tests       # 279 tests
 ```
 
 Version 2 fixed ways for a gate to open that should have stayed shut. If you gate on
@@ -371,7 +373,7 @@ One row per verdict, in `.csv`, `.tsv`, `.json` or `.jsonl`:
 | `adapters.py` `scorecard.py` `prove.py` | exports in, one page out, and proof that the gate works |
 | `cli.py` `harness.py` `checks.py` `report.py` `rubric.json` | scoring without a judge |
 | `make_*_data.py` `data/` | synthetic data with recorded faults |
-| `tests/` `validation/` | 272 tests, `test_review.py` among them: ways to fool these gates that worked once, and the simulations behind the table above |
+| `tests/` `validation/` | 279 tests, `test_review.py` among them: ways to fool these gates that worked once, and the simulations behind the table above |
 
 ## Limits
 

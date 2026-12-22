@@ -1,6 +1,8 @@
 """Version 2 was attacked before its release: could a gate be made to open when it shouldn't, or
 a number to look better than it was? Each way in that worked has a test here."""
 
+import csv
+import io
 import json
 import os
 import random
@@ -18,7 +20,7 @@ import compare                                                 # noqa: E402
 import golden                                                  # noqa: E402
 import judge_audit                                             # noqa: E402
 import prove                                                   # noqa: E402
-from common import as_id, fingerprints, load_rows              # noqa: E402
+from common import as_id, cells, fingerprints, load_rows       # noqa: E402
 
 DATA = os.path.join(ROOT, "data")
 AGENTS = ["--tools", os.path.join(DATA, "agent_tools.json"), "--tasks", os.path.join(DATA, "agent_tasks.jsonl")]
@@ -138,6 +140,26 @@ def test_a_label_says_which_of_several_answers(tmp_path):
     assert ran(judge_audit, "--binary", write(tmp_path / "n.jsonl", silent), "--labels", labels) == 2
     same = [{**r, "output": "one answer, judged twice"} for r in rows]
     assert ran(golden, "truth", "--verdicts", write(tmp_path / "s.jsonl", same), "--labels", labels) == 0
+
+
+def test_one_row_without_output_does_not_undo_that_for_the_others(tmp_path):
+    rows = [dict(item_id=i, run=k, verdict=int((i + k) % 3 == 0), output=f"answer {i}") for i in range(20) for k in range(1, 4)]
+    v = write(tmp_path / "v.jsonl", [*rows, dict(item_id="odd", run=1, verdict=1)])
+    labels, out = [dict(item_id=i, truth=1) for i in range(20)], tmp_path / "o.json"
+    assert ran(golden, "truth", "--verdicts", v, "--labels", write(tmp_path / "l.jsonl", labels), "--json", out) == 0
+    assert read(out)["rates"]["all items"]["n"] == 21                       # one row an item, not sixty-one
+    v = write(tmp_path / "w.jsonl", [*rows, dict(item_id="odd", run=1, verdict=1), dict(item_id="odd", run=2, verdict=0)])
+    odd = write(tmp_path / "m.jsonl", [*labels, dict(item_id="odd", truth=1)])
+    assert ran(golden, "truth", "--verdicts", v, "--labels", odd) == 2
+
+
+def test_a_label_on_a_later_run_counts_with_that_run(tmp_path):
+    rows = [dict(item_id=i, run=k, verdict=int(k == 10), output=f"answer {i}") for i in range(12) for k in (2, 10)]
+    v, out = write(tmp_path / "v.jsonl", rows), tmp_path / "o.json"
+    labels = write(tmp_path / "l.jsonl", [dict(item_id=i, run=10, truth=1) for i in range(6)])
+    assert ran(golden, "truth", "--verdicts", v, "--labels", labels, "--json", out) == 0
+    r = read(out)["rates"]["all items"]
+    assert (r["n"], r["n_labeled"], r["labeled_passed"], r["judge_says"]) == (12, 6, 6, 0.5)
 
 
 def test_an_answer_judged_again_is_drawn_once(tmp_path):
@@ -260,6 +282,44 @@ def test_nor_does_one_that_closes_further_on(tmp_path):
     (tmp_path / "v.csv").write_text("item_id,verdict,note\n" + "\n".join(lines) + "\n")
     with pytest.raises(ValueError, match="whole rows in between"):          # by the letter of the rules: 28 rows, all passes
         load_rows(str(tmp_path / "v.csv"))
+
+
+def test_a_swallowed_row_shows_among_quoted_commas_too(tmp_path):
+    hidden = 'item_id,verdict,output\n1,pass,ok\n2,pass,"Yes she said\n3,fail,no\n4,fail,no\n5,pass,he said"\n6,pass,"well, fine"\n'
+    (tmp_path / "s.csv").write_text(hidden)
+    with pytest.raises(ValueError, match="line 3: a quote opens there and closes on line 6"):
+        load_rows(str(tmp_path / "s.csv"))
+
+
+@pytest.mark.parametrize("text, n", [
+    ('item_id,output\n1,"Open the file\nThen, close it."\n2,done\n', 2),
+    ('item_id,verdict,output\n1,1,"It drew\n2,500,000 people,\nand more"\n2,0,"a\n\nb, c, d"\n3,1,ok\n4,0,ok\n', 4),
+    ('item_id,verdict,output\nq1,pass,"name,score,rank\nAnn,3,1\nBob,4,2"\nq2,fail,"x = f(a, b)\ny,z = 1,2"\nq3,pass,ok\n', 3)])
+def test_prose_code_and_tables_inside_a_cell_are_left_alone(tmp_path, text, n):
+    (tmp_path / "m.csv").write_text(text)
+    assert len(load_rows(str(tmp_path / "m.csv"))) == n
+
+
+def test_stray_quotes_on_a_few_hundred_tables():
+    """Rows hidden by a stray pair of quotes are caught, and ugly text in a proper cell is not refused."""
+    rng, refused = random.Random(0), 0
+    ugly = ["pass", "Then,", "2,500", '"hi"', "a\nb", "x = f(a, b)", "", "1,2,3", "name,score", "\n", '{"a": 1, "b": [2,3]}', "- one\n- two, three"]
+    for _ in range(400):
+        rows = [["item_id", "verdict", "output"]] + [[f"q{i}", rng.choice(["pass", "fail"]), " ".join(rng.choices(ugly, k=rng.randint(0, 6)))]
+                                                     for i in range(rng.randint(1, 30))]
+        out = io.StringIO()
+        csv.writer(out, lineterminator=rng.choice(["\n", "\r\n"])).writerows(rows)
+        try:
+            assert cells(out.getvalue(), ",") == rows
+        except ValueError:
+            refused += 1
+        lines = [f"q{i},{rng.choice(['pass', 'fail'])},{rng.choice(['ok', 'not good', 'long text here'])}" for i in range(rng.randint(12, 40))]
+        first = rng.randrange(len(lines) - 6)
+        last = first + rng.randint(1, 5)
+        lines[first], lines[last] = ',"'.join(lines[first].rsplit(",", 1)), lines[last] + '"'
+        with pytest.raises(ValueError, match="whole rows in between"):
+            cells("\n".join(["item_id,verdict,output", *lines]) + "\n", ",")
+    assert refused <= 1
 
 
 def test_quotes_that_belong(tmp_path):
