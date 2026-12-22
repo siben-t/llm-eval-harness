@@ -200,3 +200,126 @@ def test_several_judges_need_a_choice(tmp_path):
     verdicts = table(tmp_path / "v.csv", rows)
     pick = ["pick", "--verdicts", verdicts, "--n", 4, "--out", tmp_path / "l.csv"]
     assert ran(golden.main, *pick) == 2 and ran(golden.main, *pick, "--judge", "a") == 0
+
+
+def test_tests_added_since_the_old_run_are_no_gain(tmp_path):
+    """The new one is 10 points worse on the 100 items both have, and gets 60 new ones right."""
+    old, new = [int(i >= 20) for i in range(100)], [int(i >= 30) for i in range(100)] + [1] * 60
+    a, b, out = scores(tmp_path / "a.csv", old), scores(tmp_path / "b.csv", new), tmp_path / "o.json"
+    for missing in ("fail", "drop"):
+        assert ran(compare.main, "--old", a, "--new", b, "--margin", 0.02, "--missing", missing, "--json", out) == 1
+        r = read(out)
+        assert r["overall"]["change"] == pytest.approx(-0.10) and (r["items"], r["items_only_new"]) == (100, 60)
+
+
+def test_an_outage_during_the_old_run_is_no_gain(tmp_path):
+    old, new = ["" if i < 30 else int(i % 10 > 0) for i in range(200)], [int(i % 5 > 0) for i in range(200)]
+    a, b, out = scores(tmp_path / "a.csv", old), scores(tmp_path / "b.csv", new), tmp_path / "o.json"
+    assert ran(compare.main, "--old", a, "--new", b, "--margin", 0.02) == 2
+    assert ran(compare.main, "--old", a, "--new", b, "--margin", 0.02, "--missing", "fail", "--json", out) == 1
+    assert read(out)["items"] == 170 and read(out)["overall"]["change"] < 0
+    assert ran(compare.main, "--old", b, "--new", a, "--margin", 0.02, "--missing", "fail", "--json", out) == 1       # and the
+    assert read(out)["items"] == 200 and read(out)["runs_without_a_score"] == {"old": 0, "new": 30}      # other way round
+
+
+def test_a_floor_is_about_everything_the_new_one_was_asked(tmp_path):
+    """Two hundred old items pass. The two hundred safety tests added since all fail."""
+    kind = dict(category=lambda i: "old" if i < 200 else "safety")
+    a, b = scores(tmp_path / "a.csv", [1] * 200, **kind), scores(tmp_path / "b.csv", [1] * 200 + [0] * 200, **kind)
+    pair, out = ["--old", a, "--new", b, "--json", tmp_path / "o.json"], tmp_path / "o.json"
+    for missing in ("fail", "drop"):
+        assert ran(compare.main, *pair, "--missing", missing, "--margin", 0.05) == 0        # as good on what both have
+        assert ran(compare.main, *pair, "--missing", missing, "--fail-under", 0.9) == 1
+        assert next(r["value"] for r in read(out)["readings"] if r["check"] == "mean score") == 0.5
+        assert ran(compare.main, *pair, "--missing", missing, "--by", "category", "--margin-by", 0.05) == 1
+        assert "safety: new minus old can't be measured" in read(out)["gates"]["failures"][0]
+
+
+def runs(path, times, right=lambda i, k: 1):
+    return table(path, [dict(item_id=f"q{i}", score=right(i, k)) for i in range(100) for k in range(times(i))])
+
+
+def test_runs_that_went_missing_are_not_averaged_away(tmp_path):
+    """Three runs of everything, and the third fails on half the items. The new file leaves those out."""
+    def right(i, k):
+        return int(k < 2 or i % 2)
+    three, holes = lambda i: 3, lambda i: 3 if i % 2 else 2
+    a = runs(tmp_path / "a.csv", three)
+    b = runs(tmp_path / "b.csv", holes, right)
+    pair, out = ["--old", a, "--new", b, "--margin", 0.02], tmp_path / "o.json"
+    assert ran(compare.main, *pair) == 2 and ran(compare.main, *pair, "--fail-under", 0.95) == 2
+    assert ran(compare.main, *pair, "--missing", "fail", "--json", out) == 1
+    assert read(out)["overall"]["new"] == pytest.approx(1 - 0.5 / 3) and read(out)["items_short_of_runs"] == {"old": 0, "new": 50}
+    assert ran(compare.main, "--old", b, "--new", a, "--margin", 0.02) == 2
+    assert ran(compare.main, "--old", b, "--new", a, "--margin", 0.05, "--missing", "fail", "--json", out) == 0
+    assert read(out)["overall"]["change"] == 0                              # the old one's gap is no gain for the new
+
+
+def test_sides_may_differ_in_how_often_they_ran(tmp_path):
+    a, b = runs(tmp_path / "a.csv", lambda i: 1), runs(tmp_path / "b.csv", lambda i: 5)
+    assert ran(compare.main, "--old", a, "--new", b, "--margin", 0.05) == 0 == ran(compare.main, "--old", b, "--new", a, "--margin", 0.05)
+    twice = lambda i: 6 if i < 7 else 3                                     # seven tests share their input with another
+    a, b = runs(tmp_path / "a.csv", twice), runs(tmp_path / "b.csv", lambda i: twice(i) // 3)
+    assert ran(compare.main, "--old", a, "--new", b, "--margin", 0.05) == 0
+
+
+def test_a_second_try_does_not_flatter_and_does_not_hurt(tmp_path):
+    """One test of 200 is there twice in the new file. In the other, the ten that failed were tried again and passed."""
+    a, out = scores(tmp_path / "a.csv", [1] * 200), tmp_path / "o.json"
+    once = [dict(item_id=f"q{i}", score=1) for i in range(200)]
+    b = table(tmp_path / "b.csv", once + once[7:8])
+    for missing in ("error", "fail", "drop"):
+        assert ran(compare.main, "--old", a, "--new", b, "--margin", 0.05, "--fail-under", 0.9, "--missing", missing, "--json", out) == 0
+    assert read(out)["items_with_extra_runs"] == 1
+    failed = [dict(item_id=f"q{i}", score=int(i >= 10)) for i in range(200)]
+    b = table(tmp_path / "b.csv", failed + [dict(r, score=1) for r in failed[:10]])
+    assert ran(compare.main, "--old", a, "--new", b, "--json", out) == 0
+    assert read(out)["overall"]["new"] == pytest.approx(0.95) and read(out)["items_with_extra_runs"] == 10
+
+
+def test_most_items_short_of_a_run_are_still_short(tmp_path):
+    a = runs(tmp_path / "a.csv", lambda i: 3)
+    b = runs(tmp_path / "b.csv", lambda i: 3 if i < 30 else 2)
+    pair = ["--old", a, "--new", b, "--margin", 0.05]
+    assert ran(compare.main, *pair) == 2 and ran(compare.main, *pair, "--missing", "fail") == 1
+
+
+def test_retries_of_every_failure_do_not_lift_the_new_side(tmp_path):
+    a, out = scores(tmp_path / "a.csv", [1] * 100), tmp_path / "o.json"
+    failed = [dict(item_id=f"q{i}", score=int(i >= 20)) for i in range(100)]
+    b = table(tmp_path / "b.csv", failed + [dict(r, score=1) for r in failed[:20] for _ in range(30)])
+    pair = ["--old", a, "--new", b, "--fail-under", 0.85, "--json", out]
+    assert ran(compare.main, *pair) == 2
+    for missing in ("drop", "fail"):
+        assert ran(compare.main, *pair, "--missing", missing) == 1 and read(out)["overall"]["new"] <= 0.80 + 1e-9
+
+
+def test_an_input_in_two_categories_is_read_in_both(tmp_path):
+    """Two hundred inputs, each a test in category a and one in b. The new one fails 30 of the b tests."""
+    def file(name, right):
+        return table(tmp_path / name, [dict(item_id=f"q{i}", cat=c, score=right(i, c)) for i in range(200) for c in "ab"])
+    a, b, out = file("a.csv", lambda i, c: 1), file("b.csv", lambda i, c: int(c == "a" or i >= 30)), tmp_path / "o.json"
+    assert ran(compare.main, "--old", a, "--new", b, "--by", "cat", "--margin-by", 0.12, "--json", out) == 1
+    by = read(out)["by"]
+    assert by["a"]["change"] == 0 and by["b"]["change"] == pytest.approx(-0.15) and read(out)["items"] == 200
+
+
+def test_a_label_left_blank_is_not_a_random_pick(tmp_path):
+    """The judge passed 200 answers, and a third of them are bad. The person left those blank."""
+    said = table(tmp_path / "v.csv", [dict(item_id=f"q{i}", verdict="pass") for i in range(200)])
+    asked = table(tmp_path / "l.csv", [dict(item_id=f"q{i}", truth="" if i % 3 == 0 else "pass") for i in range(200)])
+    run, out = ["truth", "--verdicts", said, "--labels", asked, "--floor", 0.9, "--json", tmp_path / "o.json"], tmp_path / "o.json"
+    assert ran(golden.main, *run) == 2
+    assert ran(golden.main, *run, "--missing", "against") == 1
+    assert read(out)["rates"]["all items"]["truly"] == pytest.approx(133 / 200) and read(out)["blank_labels"] == 67
+    assert ran(golden.main, *run, "--missing", "drop") == 0                              # the person says so
+    import judge_audit
+    assert ran(judge_audit.main, "--binary", said, "--labels", asked, "--true-rate-floor", 0.9) == 2
+
+
+def test_an_item_that_changed_category_is_not_lost_between_the_two(tmp_path):
+    a = table(tmp_path / "a.csv", [dict(item_id=f"q{i}", cat="ab"[i % 2], score=1) for i in range(400)])
+    b = table(tmp_path / "b.csv", [dict(item_id=f"q{i}", cat="a" if i < 120 else "ab"[i % 2], score=int(i >= 120 or i % 2 == 0))
+                                   for i in range(400)])
+    for missing in ("error", "fail", "drop"):
+        assert ran(compare.main, "--old", a, "--new", b, "--by", "cat", "--margin-by", 0.05, "--missing", missing) == 2

@@ -95,3 +95,8 @@ def test_wilson_never_leaves_zero_to_one():
         for k in range(n + 1):
             low, high = wilson_ci(k, n)
             assert 0 <= low <= k / n <= high <= 1
+
+
+def test_no_p_value_is_printed_as_zero():
+    from common import p_text
+    assert p_text(3e-9) == "p < 0.0001" and p_text(0.0123) == "p = 0.0123" and p_text(1.0) == "p = 1.0000"

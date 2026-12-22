@@ -1,5 +1,40 @@
 # Changelog
 
+## 2.1 (2026-12-21)
+
+**Fixed: gates that opened when they shouldn't**
+- When several models answered the same questions, `judge_audit.py` counted every answer as
+  a question of its own, and a judge tends to slip on the same ones. Its intervals on wrong answers
+  passed, right answers failed, directional bias and drift were then too narrow: with 100 questions
+  and eight models they held the truth 85% of the time. A judge that let wrong answers through on 4
+  of 48 questions, for ten models each, cleared a limit of 0.15. The question is now the unit, in
+  the pooled leniency row, shared mistakes, repeatability and `uplift` as well.
+- Pairs that share a prompt had the same fault. An `item_id` column in the pairwise data now says
+  which do. Without one the report says what it assumes.
+- Drift put batches called August, September and October in alphabetical order, compared August with
+  September, and missed what went wrong in October. Month 1 came before month 12, also when it was
+  the January after. Names that don't say which comes first are now an error, and `--batches` gives
+  the order.
+- `compare.py --missing fail` counted what the old side lacked as its failures. Tests added since the
+  old run, or an outage during it, then looked like a gain. They are left out.
+- `compare.py`, and `agent_eval.py` with a floor on pass^k, read the runs that were there, without a
+  word when some items had fewer of them than the rest. That is an error now, until `--missing` says
+  how to count the ones that aren't. Of the few items that ran more often the first runs count, so
+  that trying the failures again doesn't lift a score.
+- `compare.py --by` read an input that is there under two categories in one of them only.
+- `golden.py truth` skipped labels left blank, and called the rest a random pick. With the bad ones
+  left blank a judge that is right 67% of the time was verified at 100%. A blank label is an error
+  until `--missing` says how to count it.
+- An option given twice went by the last one: of two `--used` files the first was never checked. It
+  is an error now.
+
+**New**
+- Drift on a golden set that is judged again every month. It was refused. The first and the last
+  verdict on each answer are compared with each other, and the other checks use the latest.
+- `uplift` for any labels and for a whole team of raters (`--all-judges`, `--categories`). Every
+  answer needs as many verdicts after the fix as before it, or `--missing` to say how to count.
+- `validation/check.py` covers directional bias, leniency, drift, self-preference and uplift.
+
 ## 2.0 (2026-12-21)
 
 A review of these tools with their own standards. The first list matters most: each item let a

@@ -15,6 +15,7 @@ Exit codes: 0 the gates are open, 1 a gate is shut, 2 a check could not run. A g
 asked for and can't be evaluated is a 2, never a pass.
 """
 
+import argparse
 import csv
 import functools
 import hashlib
@@ -27,10 +28,29 @@ import subprocess
 import sys
 import tempfile
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 EXIT_OK, EXIT_FAIL, EXIT_BAD_INPUT = 0, 1, 2
 YES = {"1", "1.0", "true", "pass", "passed", "yes", "y", "correct", "success", "good"}
 NO = {"0", "0.0", "false", "fail", "failed", "no", "n", "incorrect", "failure", "bad"}
+
+
+class _Once(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        given = namespace.__dict__.setdefault("_given", set())
+        if option_string and self.dest in given:
+            parser.error(f"{option_string} is given twice, and only one would be used")
+        given.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
+class Parser(argparse.ArgumentParser):
+    """An option given twice is an error. argparse goes by the last one without a word, and the
+    first of two --used files would then never be checked."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        for name in (None, "store"):
+            self.register("action", name, _Once)
 
 
 # --------------------------------------------------------------------------
@@ -188,6 +208,41 @@ def natural(value) -> tuple:
                  for t in re.split(r"(\d+)", str(value)) if t)
 
 
+_COUNTERS = {"batch", "run", "round", "wave", "version", "iteration", "iter", "release", "step", "sprint", "build", "epoch", "phase"}
+
+
+def in_order(names) -> list:
+    """Batch names from first to last, when they say so beyond doubt: the year comes first, as in
+    2026-09 or 2026-Q4, or they are numbers that follow one another, as in week_9 and week_10. By
+    the alphabet "Oct 2026" comes before "Sep 2026" and 1/5/2026 before 12/5/2025, and by number
+    month 1 comes before month 12, also when it is the January after. A check on the latest batch
+    would then look at an old one. ValueError when the order can't be told."""
+    names = list(dict.fromkeys(names))
+    numbers = {n: re.findall(r"\d+", n) for n in names}
+    key = {n: tuple(map(int, found)) for n, found in numbers.items()}
+    fields = list(zip(*numbers.values()))
+    moving = [f for f in fields if len(set(f)) > 1]
+    sure = len(names) < 2
+    if moving and len({re.sub(r"\d+", "#", n) for n in names}) == 1 and len(set(key.values())) == len(names):
+        at = sorted(map(int, moving[0]))
+        words = [w.lower() for w in re.findall(r"[A-Z]?[^\W\d_A-Z]+|[^\W\d_]+", names[0])]
+        dated = len(set(map(len, fields[0]))) == 1 and all(
+            re.fullmatch(r"(19|20)\d\d((0[1-9]|1[0-2])([0-3]\d(\d{4}(\d\d)?)?)?)?", f) for f in fields[0])
+        version = all(re.fullmatch(r"v\d+(\.\d+)*", n.strip().lower()) for n in names)
+        stamps = len(moving) == 1 and all(len(f) in (10, 13) for f in moving[0])                    # seconds since 1970
+        follow = len(moving) == 1 and at == list(range(at[0], at[0] + len(at)))
+        # twelve months, four quarters, two halves: a whole cycle may have begun with any of them
+        cycle = at[-1] if at[0] == 1 else 0
+        whole = {"h", "half", "sem", "semester"} & set(words) if cycle == 2 else \
+            cycle in (4, 12, 52, 53) and not (_COUNTERS >= set(words) and (words or cycle == 4))
+        sure = dated or version or stamps or (follow and not whole)
+    if not sure:
+        raise ValueError(f"which of these batches is the latest? Their names don't say: {', '.join(names[:6])}"
+                         f"{', ...' if len(names) > 6 else ''}. Name them in order with --batches FIRST,...,LAST, or call them "
+                         "2026-09, 2026-10")
+    return sorted(names, key=key.get)
+
+
 # --------------------------------------------------------------------------
 # readings and gates
 # --------------------------------------------------------------------------
@@ -340,6 +395,11 @@ def describe(r: dict) -> str:
     elif r["state"] == "blocked" and r["note"]:
         text += f" ({r['note']})"
     return text
+
+
+def p_text(p: float) -> str:
+    """No p-value is zero."""
+    return "p < 0.0001" if p < 0.0001 else f"p = {p:.4f}"
 
 
 def rounded(n: int) -> int:

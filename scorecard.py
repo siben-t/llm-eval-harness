@@ -12,12 +12,11 @@ It adds no number of its own, and says nothing about who has checked it. The sig
 stays blank until someone gives a name with --signed.
 """
 
-import argparse
 import html
 import json
 import sys
 
-from common import EXIT_OK, guarded, is_count, read_text, rounded
+from common import EXIT_OK, Parser, guarded, is_count, read_text, rounded
 
 ORDER = ("blocked", "undefined", "not settled", "verified")
 WORDS = {"blocked": "Blocked", "undefined": "Not measured", "not settled": "Not settled", "verified": "Verified"}
@@ -275,7 +274,7 @@ def build(reports: list, title: str, stage: str = "", date: str = "", by: str = 
 
 @guarded
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="scorecard", description=__doc__.split("\n\n")[0])
+    p = Parser(prog="scorecard", description=__doc__.split("\n\n")[0])
     p.add_argument("reports", nargs="+", metavar="JSON")
     p.add_argument("--title", required=True, help="what was measured, e.g. \"Support bot, December sample\"")
     p.add_argument("--stage", default="", help="e.g. \"As found\" or \"As left\"")

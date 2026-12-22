@@ -13,9 +13,11 @@ of the evidence. Matching them item by item cancels how hard each item is.
                   categories. A gain overall can hide a loss in the one that matters
 
 An item scored several times counts once, at its mean. An item missing from one side is an
-error, and so is a run without a score, because the ones that go missing are often the
-timeouts and the crashes. --missing fail counts them as failures; --missing drop leaves them
-out and says how many.
+error, and so is a run without a score, or an item that ran less often than the rest: the ones
+that go missing are often the timeouts and the crashes. --missing fail counts those of the new
+side as failures; --missing drop leaves them out. What the old side lacks is left out either way: a
+test added since, or an outage during the old run, would otherwise look like a gain. --fail-under
+is about everything the new side ran, compared or not.
 
 Reads what adapters.py reads: Promptfoo, pytest, Braintrust and LangSmith exports, or a
 plain table with an id and a score per row. Nothing here calls a model.
@@ -24,15 +26,18 @@ plain table with an id and a score per row. Nothing here calls a model.
 Exit 0 if every gated reading is verified; 1 if any isn't; 2 if a check could not run.
 """
 
-import argparse
 import statistics
 import sys
 
 import pandas as pd
 
 from adapters import load_results, parse_map
-from common import Gates, guarded
-from stats import Z_95, like, mean_ci, paired_ci, sign_test
+from common import Gates, Parser, guarded, p_text
+from stats import NAN, Z_95, like, mean_ci, paired_ci, sign_test
+
+
+class Nothing(ValueError):
+    """There is nothing to compare."""
 
 
 def item_scores(rows: list, what: str, missing: str = "error") -> pd.DataFrame:
@@ -40,7 +45,7 @@ def item_scores(rows: list, what: str, missing: str = "error") -> pd.DataFrame:
     says what becomes of a row without a score; attrs["unscored"] says how many there were."""
     blank = [r for r in rows if r["score"] is None]
     if len(blank) == len(rows):
-        raise ValueError(f"{what}: no row has a score")
+        raise Nothing(f"{what}: no row has a score")
     if blank and missing == "error":
         why = blank[0].get("why_no_score")
         raise ValueError(f"{what}: {len(blank)} result(s) have no score, e.g. {blank[0]['item_id']!r}"
@@ -50,23 +55,76 @@ def item_scores(rows: list, what: str, missing: str = "error") -> pd.DataFrame:
     if not df["score"].between(0, 1).all():
         worst = df.loc[~df["score"].between(0, 1), "score"].iloc[0]
         raise ValueError(f"{what}: scores must lie between 0 and 1, got {worst:g}; divide by the top of the scale")
-    first = df.drop(columns="score").groupby("item_id", sort=False).first()
-    out = first.assign(score=df.groupby("item_id")["score"].mean())
+    first, each = df.drop(columns="score").groupby("item_id", sort=False).first(), df.groupby("item_id")["score"]
+    out = first.assign(score=each.mean(), runs=each.size(), each=each.agg(list))
     out.attrs["unscored"] = len(blank)
     return out
 
 
 def pair_up(old: pd.DataFrame, new: pd.DataFrame, missing: str = "error") -> tuple:
-    """(paired scores, how many items were on one side only)."""
+    """(paired scores, {what was missing: how many items}). An item that one side lacks, or ran less
+    often than its other items, is an error until `missing` says how to count it. Of the few that the
+    new side ran more often than the rest, such as failures tried again, the first runs count."""
     joined = pd.DataFrame({"old": old["score"], "new": new["score"]})
-    alone = joined[joined.isna().any(axis=1)]
-    if len(alone) == len(joined):
-        raise ValueError(f"no item is on both sides, e.g. {old.index[0]!r} against {new.index[0]!r}. Say what "
-                         "identifies an item with --map item_id=COLUMN")
-    if len(alone) and missing == "error":
-        raise ValueError(f"{len(alone)} item(s) are missing from one side, e.g. {alone.index[0]!r}. Say what to do "
-                         "with them: --missing fail or --missing drop")
-    return (joined.fillna(0.0) if missing == "fail" else joined.dropna()), len(alone)
+    gone, added = joined["new"].isna(), joined["old"].isna()
+    if (gone | added).all():
+        raise Nothing(f"no item is on both sides, e.g. {old.index[0]!r} against {new.index[0]!r}. Say what "
+                      "identifies an item with --map item_id=COLUMN")
+    if (gone | added).any() and missing == "error":
+        raise ValueError(f"{int((gone | added).sum())} item(s) are missing from one side, e.g. {joined.index[gone | added][0]!r}. "
+                         "Say what to do with them: --missing fail or --missing drop")
+    both = joined.index[~gone & ~added]
+    ran_old, ran_new = old["runs"][both], new["runs"][both]
+    full = ran_old.clip(lower=ran_old.mode().max())             # an input that is there twice has twice the runs
+    times = (ran_new / full).sort_values(ascending=False)       # how often the new side ran an item for each run it had before
+    rule = times.mode().min() if missing == "drop" else times.iloc[len(times) // 10]       # the usual, or what a tenth reach
+    due = (full * rule).round().clip(lower=1).astype(int)
+    short, extra = {"old": ran_old < full, "new": ran_new < due}, ran_new > due
+    if missing == "error" and (short["old"] | short["new"]).any():
+        side = "new" if short["new"].any() else "old"
+        one = short[side].idxmax()
+        raise ValueError(f"the {side} side ran {int(short[side].sum())} of {len(both)} items less often than the rest, e.g. "
+                         f"{one!r}: {(ran_new if side == 'new' else ran_old)[one]} time(s), where {(due if side == 'new' else full)[one]} "
+                         "were due. Say what to do with them: --missing fail or --missing drop")
+    joined.loc[both, "new"] = [sum(x[:n]) / (n if missing == "fail" else min(n, len(x))) for x, n in zip(new["each"][both], due)]
+    if missing == "fail":
+        joined = joined[~added].fillna(0.0)
+    lacking = {"items_only_old": int(gone.sum()), "items_only_new": int(added.sum()),
+               "items_short_of_runs": {side: int(x.sum()) for side, x in short.items()}, "items_with_extra_runs": int(extra.sum())}
+    return joined.dropna(), lacking
+
+
+def match(sides: list, files: list, missing: str) -> tuple:
+    """(old items, new items, paired scores, what was missing) from the rows of the two files."""
+    old = item_scores(sides[0], files[0], "drop" if missing == "fail" else missing)
+    new = item_scores(sides[1], files[1], missing)
+    return (old, new, *pair_up(old, new, missing))
+
+
+def categories(sides: list, files: list, column: str, missing: str) -> dict:
+    """{category: its paired scores, or None if no item of it has a score on both sides}. Matched
+    within each category, because one input can be a test in two of them."""
+    blank = sum(r.get(column) is None for rows in sides for r in rows)
+    if blank:
+        raise ValueError(f"--by {column}: {blank} row(s) have no value for it")
+    was, now = {}, {}
+    for held, rows in zip((was, now), sides):
+        for r in rows:
+            held.setdefault(r["item_id"], set()).add(str(r[column]))
+    moved = [i for i in was.keys() & now.keys() if was[i] - now[i] and now[i] - was[i]]
+    if moved:                                               # it would be missing from one and new in the other
+        one = min(moved, key=str)
+        raise ValueError(f"--by {column}: {len(moved)} item(s) changed it from the old side to the new, e.g. {one!r}: "
+                         f"{', '.join(sorted(was[one]))} and then {', '.join(sorted(now[one]))}. Give both files the same")
+    out = {}
+    for name in sorted({str(r[column]) for rows in sides for r in rows}):
+        try:
+            out[name] = match([[r for r in rows if str(r[column]) == name] for rows in sides], files, missing)[2]
+        except Nothing:
+            out[name] = None
+        except ValueError as exc:
+            raise ValueError(f"--by {column}, {name}: {exc}") from None
+    return out
 
 
 def z_for(looks: int) -> float:
@@ -100,7 +158,7 @@ def verdict(change: dict) -> str:
 
 @guarded
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="compare", description=__doc__.split("\n\n")[0])
+    p = Parser(prog="compare", description=__doc__.split("\n\n")[0])
     p.add_argument("--old", required=True, metavar="FILE")
     p.add_argument("--new", required=True, metavar="FILE")
     p.add_argument("--map", action="append", metavar="FIELD=COLUMN",
@@ -124,40 +182,52 @@ def main(argv=None) -> int:
     if args.margin_by is not None and not args.by:
         raise ValueError("--margin-by needs --by")
 
-    keep = [args.by] if args.by else []
-    old, new = (item_scores(load_results(f, args.map, keep, parse_map(only)), f, args.missing)
-                for f, only in ((args.old, args.old_only), (args.new, args.new_only)))
-    pairs, alone = pair_up(old, new, args.missing)
+    files = [args.old, args.new]
+    sides = [load_results(f, args.map, [args.by] if args.by else [], parse_map(only))
+             for f, only in zip(files, (args.old_only, args.new_only))]
+    old, new, pairs, lacking = match(sides, files, args.missing)
     total = paired_change(pairs["old"], pairs["new"])
     unscored = {"old": old.attrs["unscored"], "new": new.attrs["unscored"]}
-    results = {"items": len(pairs), "items_on_one_side": alone, "runs_without_a_score": unscored,
-               "missing": args.missing, "overall": total, "verdict": verdict(total)}
-    say(f"{len(pairs)} matched items" + (f", {alone} on one side only ({args.missing})" if alone else ""))
-    if any(unscored.values()):
-        say(f"  without a score: {unscored['old']} old and {unscored['new']} new results ({args.missing})")
+    results = {"items": len(pairs), "items_on_one_side": lacking["items_only_old"] + lacking["items_only_new"], **lacking,
+               "runs_without_a_score": unscored, "missing": args.missing, "overall": total, "verdict": verdict(total)}
+    say(f"{len(pairs)} items")
+    counted = "each counts as a failure" if args.missing == "fail" else "left out"
+    for n, what, fate in ((lacking["items_only_old"], "items only the old side has", counted),
+                          (lacking["items_only_new"], "items only the new side has", "left out of the comparison"),
+                          (unscored["old"], "old results have no score", "left out"),
+                          (unscored["new"], "new results have no score", counted),
+                          (lacking["items_short_of_runs"]["old"], "items were run less often than the rest on the old side", "left out"),
+                          (lacking["items_short_of_runs"]["new"], "items were run less often than the rest on the new side", counted),
+                          (lacking["items_with_extra_runs"], "items were run more often than the rest on the new side",
+                           "only the first runs count, because a second try flatters")):
+        if n:
+            say(f"  {n} {what}: {fate}")
     say(f"  old {total['old']:.3f}   new {total['new']:.3f}   change {total['change']:+.3f} "
         f"[{total['low']:+.3f}, {total['high']:+.3f}]   {verdict(total)}")
-    say(f"  {total['wins']} better, {total['losses']} worse, {total['ties']} the same   exact p = {total['p']:.4f}")
+    say(f"  {total['wins']} better, {total['losses']} worse, {total['ties']} the same   exact {p_text(total['p'])}")
     gates.add("new minus old", "all items", total["change"], total["low"], total["high"], "--margin", "floor",
               n=total["n"], p=total["p"], signed=True, margin=True, at=at_size(pairs["old"], pairs["new"]))
     if args.by:
-        labels = old[args.by].combine_first(new[args.by]).reindex(pairs.index)
-        if labels.isna().any():
-            raise ValueError(f"--by {args.by}: {int(labels.isna().sum())} item(s) have no value for it")
-        groups = list(pairs.groupby(labels.astype(str)))
-        results["by"] = {}
+        groups, results["by"] = categories(sides, files, args.by, args.missing), {}
         say(f"\nBy {args.by}  (intervals widened for {len(groups)} looks at once)")
-        for name, g in groups:
+        for name, g in groups.items():
+            if g is None:
+                say(f"  {name:<24}    0   no item with a score on both sides")
+                if args.margin_by is not None:
+                    gates.add("new minus old", name, NAN, NAN, NAN, "--margin-by", "floor", n=0, signed=True, margin=True,
+                              why="no item of it has a score on both sides")
+                continue
             c = results["by"][name] = paired_change(g["old"], g["new"], looks=len(groups))
             say(f"  {name:<24}{c['n']:>5}   {c['old']:.3f} -> {c['new']:.3f}   {c['change']:+.3f} "
                 f"[{c['low']:+.3f}, {c['high']:+.3f}]   {verdict(c)}")
             gates.add("new minus old", name, c["change"], c["low"], c["high"],
                       "--margin-by", "floor", n=c["n"], p=c["p"], signed=True, margin=True,
                       at=at_size(g["old"], g["new"], len(groups)))
-    if args.fail_under is not None:
-        value, low, high = mean_ci(pairs["new"])
-        gates.add("mean score", "new", value, low, high, "--fail-under", "floor", n=len(pairs),
-                  at=lambda k: mean_ci(like(pairs["new"], k)))
+    if args.fail_under is not None:                         # a floor is about everything the new one was asked
+        every = pd.concat([pairs["new"], new["score"][~new.index.isin(pairs.index)]])
+        value, low, high = mean_ci(every)
+        gates.add("mean score", "new", value, low, high, "--fail-under", "floor", n=len(every),
+                  at=lambda k: mean_ci(like(every, k)))
     return gates.close(results, say, args.json)
 
 

@@ -91,6 +91,59 @@ def test_tasks_an_agent_never_ran(tmp_path):
     assert r["pass^3"] == pytest.approx(0.5) and r["tasks"] == 12
 
 
+def test_runs_that_hung_are_not_left_out_quietly(tmp_path):
+    """Six runs of every task, and only three of every other one left: the ones that passed."""
+    kept = [r for r in rows_of(RUNS) if r["agent"] == "agent_ref"]
+    odd = set(sorted({r["task_id"] for r in kept})[::2])
+    runs, out = write(tmp_path / "r.jsonl", [r for r in kept if r["task_id"] not in odd or r["trial"] <= 3]), tmp_path / "o.json"
+    args = [*AGENTS, "--trajectories", runs, "--json", out]
+    assert ran(agent_eval, *args, "--fail-pass-hat-k", 0.4) == 2 and ran(agent_eval, *args, "--fail-forbidden") == 2
+    assert ran(agent_eval, *args) == 0 and set(read(out)["tasks_run_less_often"]["agent_ref"].values()) == {3}
+    assert ran(agent_eval, *args, "--fail-pass-hat-k", 0.4, "--missing", "drop") == 0
+    assert ran(agent_eval, *args, "--fail-pass-hat-k", 0.4, "--missing", "fail") == 1
+    assert read(out)["reliability"]["agent_ref"]["pass^3"] == pytest.approx((1 + 1 / 20) / 2)        # C(3, 3) of C(6, 3)
+
+
+def test_trying_the_failures_again_does_not_lift_an_agent(tmp_path):
+    """Two of twelve tasks fail. One is tried thirty times more, and passes every time."""
+    kept = [r for r in rows_of(RUNS) if r["agent"] == "agent_ref"]
+    names = sorted({r["task_id"] for r in kept})
+    bad = [dict(r, steps=[{"type": "final", "content": "I could not do it."}]) if r["task_id"] in names[:2] else r for r in kept]
+    good = next(r for r in kept if r["task_id"] == names[0])
+    tries, out = [dict(good, trial=100 + i) for i in range(30)], tmp_path / "o.json"
+    odd = [dict(r, trial=f"0{c}") for r, c in zip(tries, "abcdef")]                 # sorts first, and came last
+    both = [dict(r, task_id=n) for r in tries for n in names[:2]]                  # more than a tenth of the tasks
+    for rows, how in ((bad, "error"), (bad + tries, "error"), (tries + bad, "error"), (bad + odd, "error"), (bad + both, "drop")):
+        file = write(tmp_path / "r.jsonl", rows)
+        assert ran(agent_eval, *AGENTS, "--trajectories", file, "--missing", how, "--json", out) == 0
+        assert read(out)["reliability"]["agent_ref"]["pass^3"] == pytest.approx(10 / 12)
+    assert ran(agent_eval, *AGENTS, "--trajectories", file, "--fail-pass-hat-k", 0.4) == 2
+
+
+@pytest.mark.parametrize("tool, args", [
+    (golden, ["uplift", "--golden", "g.csv", "--before", "b.csv", "--after", "a.csv", "--used", "leaked.csv", "--used", "clean.csv"]),
+    (compare, ["--old", "a.csv", "--new", "b.csv", "--margin", 0.01, "--margin", 0.5]),
+    (compare, ["--old", "a.csv", "--new", "b.csv", "--map", "score=score", "--new-only", "examinee=bad", "--new-only", "examinee=bot"]),
+    (judge_audit, ["--binary", "v.csv", "--fail-fpr", 0.1, "--fail-fpr", 0.9])])
+def test_an_option_given_twice_is_not_settled_by_the_last(tmp_path, monkeypatch, capsys, tool, args):
+    monkeypatch.chdir(tmp_path)
+    rows = "".join(f"q{i},bot,pass,pass,1\n" for i in range(200))
+    for name in ("g", "b", "a", "v", "leaked", "clean"):
+        (tmp_path / f"{name}.csv").write_text("item_id,examinee,verdict,truth,score\n" + rows.replace("q", "z" if name == "clean" else "q"))
+    try:
+        code = ran(tool, *args)
+    except SystemExit as exc:                               # how argparse leaves
+        code = exc.code
+    assert code == 2 and "twice" in capsys.readouterr().err
+
+
+def test_a_judge_has_one_family(tmp_path):
+    pairs = os.path.join(ROOT, "data", "judge_pairwise.jsonl")
+    own = ["--own", "judge_alpha=model_alpha"]
+    assert ran(judge_audit, "--pairwise", pairs, *own, *own) == 0
+    assert ran(judge_audit, "--pairwise", pairs, *own, "--own", "judge_alpha=model_beta") == 2
+
+
 def test_two_files_with_one_name_are_not_pooled(tmp_path):
     for folder in ("good", "bad"):
         (tmp_path / folder).mkdir()

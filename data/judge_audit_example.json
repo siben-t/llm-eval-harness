@@ -2,6 +2,7 @@
   "position_bias": {
     "judge_alpha": {
       "n_pairs": 600,
+      "n_units": 600,
       "tie_rate": 0.0,
       "first_pick_rate": 0.6608333333333334,
       "first_pick_ci_low": 0.63815002713772,
@@ -16,6 +17,7 @@
     },
     "judge_beta": {
       "n_pairs": 600,
+      "n_units": 600,
       "tie_rate": 0.0,
       "first_pick_rate": 0.5083333333333333,
       "first_pick_ci_low": 0.48506438080010056,
@@ -30,6 +32,7 @@
     },
     "judge_gamma": {
       "n_pairs": 600,
+      "n_units": 600,
       "tie_rate": 0.0,
       "first_pick_rate": 0.415,
       "first_pick_ci_low": 0.39268375192454363,
@@ -81,10 +84,13 @@
   "directional_bias": {
     "judge_alpha": {
       "n": 1600,
+      "n_items": 1600,
       "fp": 141,
       "tn": 400,
       "fn": 69,
       "tp": 990,
+      "FPR_items": 541,
+      "FNR_items": 1059,
       "complete": true,
       "FPR": 0.26062846580406657,
       "FNR": 0.06515580736543909,
@@ -98,10 +104,13 @@
     },
     "judge_beta": {
       "n": 1600,
+      "n_items": 1600,
       "fp": 62,
       "tn": 479,
       "fn": 94,
       "tp": 965,
+      "FPR_items": 541,
+      "FNR_items": 1059,
       "complete": true,
       "FPR": 0.11460258780036968,
       "FNR": 0.08876298394711993,
@@ -115,10 +124,13 @@
     },
     "judge_gamma": {
       "n": 1600,
+      "n_items": 1600,
       "fp": 82,
       "tn": 459,
       "fn": 114,
       "tp": 945,
+      "FPR_items": 541,
+      "FNR_items": 1059,
       "complete": true,
       "FPR": 0.15157116451016636,
       "FNR": 0.10764872521246459,
@@ -355,9 +367,9 @@
       "FPR_strongest": 0.26865671641791045,
       "FPR_weakest": 0.14166666666666666,
       "strong_minus_weak": 0.12699004975124378,
-      "gap_ci_low": 0.06291627495361239,
-      "gap_ci_high": 0.19704056832129763,
-      "gap_p_value": 3.879216663461492e-05,
+      "gap_ci_low": 0.06262143557309205,
+      "gap_ci_high": 0.19770859253772777,
+      "gap_p_value": 0.0002287313688387134,
       "gap_n": 801,
       "FPR_by_examinee": {
         "model_alpha": 0.2687,
@@ -372,6 +384,7 @@
       "first_batch": "1",
       "last_batch": "5",
       "FPR_n": 214,
+      "FPR_items": 214,
       "FPR_by_batch": {
         "1": 0.0952,
         "2": 0.1524,
@@ -387,6 +400,7 @@
       "FPR_p_value": 0.00043953183259288727,
       "FPR_trend_p": 2.3441759027481558e-05,
       "FNR_n": 426,
+      "FNR_items": 426,
       "FNR_by_batch": {
         "1": 0.0744,
         "2": 0.0744,
@@ -406,6 +420,7 @@
       "first_batch": "1",
       "last_batch": "5",
       "FPR_n": 214,
+      "FPR_items": 214,
       "FPR_by_batch": {
         "1": 0.1143,
         "2": 0.0762,
@@ -421,6 +436,7 @@
       "FPR_p_value": 0.6073806898072601,
       "FPR_trend_p": 0.28466920174450383,
       "FNR_n": 426,
+      "FNR_items": 426,
       "FNR_by_batch": {
         "1": 0.093,
         "2": 0.0744,
@@ -440,6 +456,7 @@
       "first_batch": "1",
       "last_batch": "5",
       "FPR_n": 214,
+      "FPR_items": 214,
       "FPR_by_batch": {
         "1": 0.1238,
         "2": 0.0952,
@@ -455,6 +472,7 @@
       "FPR_p_value": 0.22687983498130865,
       "FPR_trend_p": 0.11390195992595326,
       "FNR_n": 426,
+      "FNR_items": 426,
       "FNR_by_batch": {
         "1": 0.107,
         "2": 0.1209,
@@ -625,7 +643,7 @@
       "signed": true,
       "state": "not settled",
       "fails": true,
-      "to_settle": 1329
+      "to_settle": 1359
     },
     {
       "check": "flip rate",
@@ -1118,7 +1136,7 @@
   },
   "made_by": {
     "tool": "llm-eval-harness",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "inputs": {
       "judge_binary.jsonl": "9e96ca74efff4f73d3e3044e099e4be17f18606e8b06feef8ff49db63b03fc64",
       "judge_pairwise.jsonl": "f2ec61d44eef24e21c58d8e6b80075afda93f149e2a4a1e1bd7bfd8872955d1d"

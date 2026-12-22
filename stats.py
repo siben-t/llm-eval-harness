@@ -6,6 +6,8 @@ one below was chosen by simulation against the alternatives; validation/check.py
   wilson_ci        a pass rate
   mean_ci          a mean of per-task scores in [0, 1], such as pass^k
   paired_ci        the same items scored twice: two orders, two models, before and after
+  rate_by          a rate over rows of which several are about the same item
+  paired_by        paired_ci for rows like that
   combine          a sum of independent rates, such as a difference between two groups
   true_rate_ci     the real pass rate behind a judge's, from a few human labels
 """
@@ -13,6 +15,7 @@ one below was chosen by simulation against the alternatives; validation/check.py
 import math
 
 import numpy as np
+import pandas as pd
 
 Z_95 = 1.959964
 NAN = float("nan")
@@ -74,16 +77,60 @@ def mean_ci(values, weights=None) -> tuple:
     v, w = v[w > 0], w[w > 0]
     if len(v) == 0 or np.isnan(v).any():
         return (NAN, NAN, NAN)
-    n = len(v)
-    mean = min(1.0, max(0.0, float((v * w).sum() / w.sum())))
+    mean, tasks, effective, z = _effective(v, w)
+    low, high = wilson_ci(mean * effective, effective, z)
+    return (mean, max(0.0, min(low, _lowest_mean(v, w, tasks))), min(1.0, max(high, 1 - _lowest_mean(1 - v, w, tasks))))
+
+
+def _effective(v, w) -> tuple:
+    """(mean, how many equally weighted tasks these come to, how many plain yes/no draws are as
+    informative as they are, the quantile to use with that)."""
+    n, mean = len(v), min(1.0, max(0.0, float((v * w).sum() / w.sum())))
     tasks = float(w.sum() ** 2 / (w ** 2).sum())
     spread = n / (n - 1) * float((w ** 2 * (v - mean) ** 2).sum() / w.sum() ** 2) if n > 1 else 0.0
     if spread > 0:
-        effective = max(mean * (1 - mean) / spread, tasks - 1)
-        low, high = wilson_ci(mean * effective, effective, t_95(max(tasks - 1, 1)))
-    else:
-        low, high = wilson_ci(mean * tasks, tasks)
-    return (mean, max(0.0, min(low, _lowest_mean(v, w, tasks))), min(1.0, max(high, 1 - _lowest_mean(1 - v, w, tasks))))
+        return mean, tasks, max(mean * (1 - mean) / spread, tasks - 1), t_95(max(tasks - 1, 1))
+    return mean, tasks, tasks, Z_95
+
+
+def per_item(values, items) -> tuple:
+    """(the mean of each item's rows, how many rows it has)."""
+    at = pd.factorize(np.asarray(items))[0]
+    size = np.bincount(at)
+    return np.bincount(at, np.asarray(values, dtype=float)) / size, size
+
+
+def rate_by(hits, items) -> tuple:
+    """(rate, low, high) for yes/no rows. When several are about the same item, the item is the
+    unit: eight models' answers to one question are not eight questions, because whatever made
+    the judge slip on the first is still there for the rest. Never narrower than if every row
+    were a question of its own."""
+    if not len(hits):
+        return (NAN, NAN, NAN)
+    each, size = per_item(hits, items)
+    alone = rate(float(np.sum(hits)), len(hits))
+    return _widest(mean_ci(each, size), alone) if size.max() > 1 else alone
+
+
+def _widest(a: tuple, b: tuple) -> tuple:
+    return (b[0], min(a[1], b[1]), max(a[2], b[2]))
+
+
+def mean_by(values, items) -> tuple:
+    """The same for scores in [0, 1]."""
+    each, size = per_item(values, items)
+    return _widest(mean_ci(each, size), mean_ci(values)) if size.max() > 1 else mean_ci(values)
+
+
+def independent(hits, items) -> float:
+    """What share of these rows count as independent draws: 1 when no two are about one item."""
+    if not len(hits):
+        return 1.0
+    each, size = per_item(hits, items)
+    if size.max() == 1:
+        return 1.0
+    _, _, effective, z = _effective(each, size.astype(float))
+    return min(1.0, effective * (Z_95 / z) ** 2 / len(hits))
 
 
 def paired_ci(differences, z: float = Z_95) -> tuple:
@@ -106,6 +153,15 @@ def paired_ci(differences, z: float = Z_95) -> tuple:
     one = np.ones(n)
     return (mean, max(-1.0, min(centre - half, 2 * _lowest_mean((1 + d) / 2, one, n, z) - 1)),
             min(1.0, max(centre + half, 1 - 2 * _lowest_mean((1 - d) / 2, one, n, z))))
+
+
+def paired_by(differences, items) -> tuple:
+    """paired_ci for rows of which several may be about the same item: then the item is the unit."""
+    if not len(differences):
+        return (NAN, NAN, NAN)
+    each, size = per_item(differences, items)
+    alone = paired_ci(differences)
+    return _widest(tuple(2 * x - 1 for x in mean_ci((1 + each) / 2, size)), alone) if size.max() > 1 else alone
 
 
 def like(values, n: int) -> np.ndarray:
@@ -203,7 +259,7 @@ def trend_p(passes, totals) -> float:
 
 
 def error_rates(passed: int, failed: int, passed_labeled: int, passed_right: int,
-                failed_labeled: int, failed_wrong: int, draws: int = 20000) -> dict:
+                failed_labeled: int, failed_wrong: int, draws: int = 20000, sizes: tuple = (1.0, 1.0, 1.0)) -> dict:
     """{"FPR": (rate, low, high), "FNR": ...} from the same counts as true_rate_ci.
 
     With every item labeled these are the usual rates. With labels on some, counting only
@@ -211,7 +267,8 @@ def error_rates(passed: int, failed: int, passed_labeled: int, passed_right: int
     check 30 of each and a judge that waves through 62% of wrong answers looks like one that
     waves through 30%. So each verdict's labels stand for all the items with that verdict.
     The interval then carries the uncertainty of all three shares, by drawing each from its
-    Jeffreys distribution. Seeded, so the same counts give the same interval.
+    Jeffreys distribution. Seeded, so the same counts give the same interval. `sizes` is what
+    share of all the rows, the labeled passes and the labeled fails count as independent.
     """
     if passed_labeled == passed and failed_labeled == failed:
         right, wrong = passed_right + failed_wrong, passed + failed - passed_right - failed_wrong
@@ -225,14 +282,15 @@ def error_rates(passed: int, failed: int, passed_labeled: int, passed_right: int
         with np.errstate(divide="ignore", invalid="ignore"):
             return np.where(a + b > 0, a / (a + b), NAN), np.where(c + d > 0, c / (c + d), NAN)
 
-    def jeffreys(k, n):
-        return rng.beta(k + 0.5, n - k + 0.5, draws)
+    def jeffreys(k, n, share):
+        return rng.beta(k * share + 0.5, (n - k) * share + 0.5, draws)
 
     point = split(np.float64(passed / (passed + failed)),
                   np.float64((passed_labeled - passed_right) / passed_labeled if passed_labeled else 0.0),
                   np.float64((failed_labeled - failed_wrong) / failed_labeled if failed_labeled else 0.0))
-    spread = split(jeffreys(passed, passed + failed), jeffreys(passed_labeled - passed_right, passed_labeled),
-                   jeffreys(failed_labeled - failed_wrong, failed_labeled))
+    spread = split(jeffreys(passed, passed + failed, sizes[0]),
+                   jeffreys(passed_labeled - passed_right, passed_labeled, sizes[1]),
+                   jeffreys(failed_labeled - failed_wrong, failed_labeled, sizes[2]))
     out = {}
     for name, p, d in zip(("FPR", "FNR"), point, spread):
         low, high = np.percentile(d, [2.5, 97.5])
@@ -250,6 +308,15 @@ def cohen_kappa(tp, fp, fn, tn):
         chance = ((tp + fp) * (tp + fn) + (fn + tn) * (fp + tn)) / n ** 2
         kappa = np.where(chance < 1, (seen - chance) / (1 - chance), NAN)
     return float(kappa) if kappa.ndim == 0 else kappa
+
+
+def kappa_of(a, b) -> float:
+    """Cohen's kappa for two lists of labels, however many kinds of label there are."""
+    a, b = np.asarray(a), np.asarray(b)
+    if not len(a):
+        return NAN
+    chance = float(sum((a == k).mean() * (b == k).mean() for k in np.union1d(a, b)))
+    return (float((a == b).mean()) - chance) / (1 - chance) if chance < 1 else NAN
 
 
 def kappa_ci(a, b, groups=None, draws: int = 2000, seed: int = 0) -> tuple:

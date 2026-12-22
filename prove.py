@@ -17,13 +17,12 @@ to block and 2 when it could not run.
   --trajectories an agent that does nothing and says it is done; one that answers with nothing
   and always     a file cut off in the middle, an empty file, a column gone
 
-A fault this file has nothing to plant in, such as late-drift without a batch column, is
-listed as not tried, and that is a 1 too: the gate wasn't shown to see it. --faults keeps only
+A fault this file has nothing to plant in, such as late-drift without a batch column (or with
+batches whose names don't say which is the last: --batches does), is listed as not tried, and that is a 1 too: the gate wasn't shown to see it. --faults keeps only
 the ones your gate is meant to see. Exit 0 if every run ended as it should; 1 if one didn't
 or couldn't be tried; 2 if the proof could not run.
 """
 
-import argparse
 import csv
 import json
 import os
@@ -32,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 
-from common import EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, as_binary, guarded, load_rows, natural, write_json
+from common import EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Parser, as_binary, as_id, guarded, in_order, load_rows, write_json
 
 
 def _flip(rows, share, rng, truth, wrong_verdict, where=lambda r: True):
@@ -44,8 +43,18 @@ def _flip(rows, share, rng, truth, wrong_verdict, where=lambda r: True):
     return out
 
 
-def _last_batch(rows):
-    return max((r["batch"] for r in rows if r.get("batch") is not None), key=natural, default=None)
+def _last_batch(rows, args):
+    """The latest batch, or None when there is none or the names don't say which it is."""
+    if args.batches:
+        return as_id(args.batches.split(",")[-1])
+    try:
+        return in_order([as_id(r["batch"]) for r in rows if as_id(r.get("batch"))])[-1]
+    except (ValueError, IndexError):
+        return None
+
+
+def _wrong_in(rows, batch):
+    return (batch is not None and as_id(r.get("batch")) == batch and as_binary(r.get("truth")) == 0 for r in rows)
 
 
 def _guess(rows, rng):
@@ -66,9 +75,9 @@ FAULTS = {
                    lambda rows, a: any(as_binary(r.get("truth")) == 1 for r in rows),
                    lambda rows, a, rng: _flip(rows, a.share, rng, 1, 0)),
         "late-drift": ("goes lenient in the last batch",
-                       lambda rows, a: _last_batch(rows) is not None and any(as_binary(r.get("truth")) == 0 for r in rows),
+                       lambda rows, a: any(_wrong_in(rows, _last_batch(rows, a))),
                        lambda rows, a, rng: _flip(rows, a.share, rng, 0, 1,
-                                                  lambda r, last=_last_batch(rows): r.get("batch") == last)),
+                                                  lambda r, last=_last_batch(rows, a): as_id(r.get("batch")) == last)),
     },
     "pairs": {
         "first-answer": ("takes the first answer {share} of the time, whatever it says", lambda rows, a: True,
@@ -168,7 +177,7 @@ def prove(kind: str, path: str, command: list, args) -> list:
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     argv, command = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
-    p = argparse.ArgumentParser(prog="prove", description=__doc__.split("\n\n")[0],
+    p = Parser(prog="prove", description=__doc__.split("\n\n")[0],
                                 usage="%(prog)s --verdicts FILE [options] -- COMMAND WITH {} FOR THE FILE")
     kinds = p.add_mutually_exclusive_group(required=True)
     for kind in FAULTS:
@@ -176,6 +185,7 @@ def main(argv=None) -> int:
     p.add_argument("--faults", type=lambda t: [x.strip() for x in t.split(",") if x.strip()], metavar="A,B")
     p.add_argument("--share", type=float, default=0.4, help="how much of the data a fault touches (default 0.4)")
     p.add_argument("--favor", metavar="MODEL", help="the model a judge favors, for --pairs")
+    p.add_argument("--batches", metavar="FIRST,...,LAST", help="the batches in order of time, as in judge_audit.py")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--json", metavar="PATH")
     args = p.parse_args(argv)
@@ -199,7 +209,9 @@ def main(argv=None) -> int:
         print(f"\nThe gate passes a clean run and stops all {len(runs) - 1} faults.")
     if untried:
         print(f"\nNot tried, for lack of anything in this file to plant it in: {', '.join(r['fault'] for r in untried)}. "
-              f"Leave it out with --faults {','.join(r['fault'] for r in runs[1:] if r['exit'] is not None)}")
+              f"Leave it out with --faults {','.join(r['fault'] for r in runs[1:] if r['exit'] is not None)}"
+              + (". Late drift needs a batch column, and names in it that say which is the last, or --batches"
+                 if any(r["fault"] == "late-drift" for r in untried) else ""))
     if args.json:
         write_json(args.json, {"command": command, "runs": runs, "works": not bad and not untried})
     return EXIT_FAIL if bad or untried else EXIT_OK

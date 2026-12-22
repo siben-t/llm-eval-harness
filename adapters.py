@@ -20,14 +20,13 @@ turn five repeats of one test into five tests.
     python adapters.py chats.jsonl --to trajectories --out t.jsonl
 """
 
-import argparse
 import hashlib
 import json
 import os
 import sys
 import xml.etree.ElementTree as ElementTree
 
-from common import EXIT_OK, NO, YES, as_id, cells, guarded, json_safe, load_rows, read_text
+from common import EXIT_OK, NO, YES, Parser, as_id, cells, guarded, json_safe, load_rows, read_text
 
 ID_COLUMNS = ("item_id", "example_id", "reference_example_id")
 INPUT_COLUMNS = ("input", "inputs", "vars", "question", "prompt")
@@ -189,7 +188,8 @@ def parse_map(values) -> dict:
         field, eq, column = v.partition("=")
         if not eq or not field.strip() or not column.strip():
             raise ValueError(f"--map expects FIELD=COLUMN, got {v!r}")
-        out[field.strip()] = column.strip()
+        if out.setdefault(field.strip(), column.strip()) != column.strip():
+            raise ValueError(f"{field.strip()} is given twice: {out[field.strip()]} and {column.strip()}")
     return out
 
 
@@ -373,7 +373,7 @@ def _worked(result) -> bool:
 
 @guarded
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="adapters", description=__doc__.split("\n\n")[0])
+    p = Parser(prog="adapters", description=__doc__.split("\n\n")[0])
     p.add_argument("file")
     p.add_argument("--to", choices=["results", "verdicts", "trajectories"], default="results")
     p.add_argument("--map", action="append", metavar="FIELD=COLUMN")

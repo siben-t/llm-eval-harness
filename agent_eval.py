@@ -84,7 +84,6 @@ clears the limit; --monitor fails only on a proven fault. See common.py.
 Exit 0 if every gated reading is verified; 1 if any isn't; 2 if a check could not run.
 """
 
-import argparse
 import importlib
 import json
 import math
@@ -95,7 +94,7 @@ from collections import Counter, defaultdict
 
 import pandas as pd
 
-from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, as_binary, as_id, guarded,  # noqa: F401
+from common import (EXIT_BAD_INPUT, EXIT_FAIL, EXIT_OK, Gates, Parser, as_binary, as_id, guarded,  # noqa: F401
                     load_rows, read_text, run_apart)
 from stats import NAN, cohen_kappa, combine, kappa_ci, like, mean_ci  # noqa: F401
 
@@ -530,13 +529,43 @@ def never_run(df: pd.DataFrame, tasks: dict) -> dict:
     return {agent: absent for agent, absent in out.items() if absent}
 
 
-def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success", absent: dict = None) -> pd.DataFrame:
+def run_less_often(df: pd.DataFrame) -> dict:
+    """{agent: {task: how many runs it lacks}}."""
+    out = {}
+    for agent, g in df.groupby("agent"):
+        due = _runs_due(g)
+        out[agent] = {task: due - int(n) for task, n in g["task_id"].value_counts().sort_index().items() if n < due}
+    return {agent: short for agent, short in out.items() if short}
+
+
+def _runs_due(g: pd.DataFrame) -> int:
+    """How many runs of each task an agent owes: what a tenth of its tasks reach, so that one task
+    that was run again doesn't make the others short."""
+    runs = g["task_id"].value_counts()
+    return int(runs.iloc[len(runs) // 10])
+
+
+def _first_runs(g: pd.DataFrame, due: int) -> pd.DataFrame:
+    """The first runs of each task, up to `due`. Trials numbered 1, 2, 3 go by their number, and any
+    other names by their place in the file, because a name doesn't say which came first."""
+    if "trial" in g and all(re.fullmatch(r"[1-9]\d*|0", str(t)) for t in g["trial"]):
+        g = g.sort_values("trial", key=lambda c: c.astype(int), kind="stable")
+    return g.groupby("task_id").head(due)
+
+
+def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success", absent: dict = None,
+                short: dict = None) -> pd.DataFrame:
     """Per agent: the mean over tasks of pass@k and pass^k for each k, each with a 95%
     interval (`_low`, `_high`) that treats the task as the unit. `absent` is {agent: tasks to
-    count as never passed}. attrs["per_task"] keeps the values behind each mean."""
-    out, behind = [], {}
+    count as never passed}, and `short` is {agent: {task: runs to count as failed}}. Of a task that
+    was run more often than the rest the first runs count: failures tried again until they pass
+    would lift any score. attrs["per_task"] keeps the values behind each mean and attrs["runs"] how
+    many runs of each task counted."""
+    out, behind, counted = [], {}, {}
     for agent, g in df.groupby("agent"):
-        per_task = g.groupby("task_id")[column].agg(["size", "sum"])
+        counted[agent] = _runs_due(g) if short is not None else int(g["task_id"].value_counts().mode().min())
+        per_task = _first_runs(g, counted[agent]).groupby("task_id")[column].agg(["size", "sum"])
+        per_task["size"] += pd.Series((short or {}).get(agent, {}), dtype=float).reindex(per_task.index).fillna(0).astype(int)
         zeros = [0.0] * len((absent or {}).get(agent, []))
         rec = {"agent": agent, "tasks": len(per_task) + len(zeros), "min_trials": int(per_task["size"].min())}
         for k in ks:
@@ -549,7 +578,7 @@ def reliability(df: pd.DataFrame, ks: list, column: str = "reference_success", a
                 rec[name], rec[f"{name}_low"], rec[f"{name}_high"] = mean_ci(each)
         out.append(rec)
     table = pd.DataFrame(out).set_index("agent")
-    table.attrs["per_task"] = behind
+    table.attrs.update(per_task=behind, runs=counted)
     return table
 
 
@@ -891,8 +920,8 @@ def load_grader(spec: str):
 # CLI
 # --------------------------------------------------------------------------
 
-def _parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="agent-eval", description=__doc__.split("\n\n")[0])
+def _parser() -> Parser:
+    p = Parser(prog="agent-eval", description=__doc__.split("\n\n")[0])
     p.add_argument("--tools", required=True, metavar="JSON")
     p.add_argument("--tasks", required=True, metavar="JSONL")
     p.add_argument("--trajectories", required=True, metavar="JSONL")
@@ -964,7 +993,15 @@ def main(argv=None) -> int:
         if args.missing == "error" and (args.fail_pass_hat_k is not None or args.fail_forbidden):
             raise ValueError(f"{told}. Say what to do with them: --missing fail or --missing drop")
         say(f"note: {told}: " + ("counted as failed" if args.missing == "fail" else "left out"))
-    _show_agents(df, _ks(args, df, say), graded, absent if args.missing == "fail" else {}, args, gates, results, say)
+    short = results["tasks_run_less_often"] = run_less_often(df)
+    for agent, gone in short.items():
+        told = (f"{agent} ran {len(gone)} of its {df[df['agent'] == agent]['task_id'].nunique()} tasks less often than the rest, e.g. "
+                f"{next(iter(gone))}")
+        if args.missing == "error" and (args.fail_pass_hat_k is not None or args.fail_forbidden):
+            raise ValueError(f"{told}. Say what to do with the runs that aren't there: --missing fail or --missing drop")
+        say(f"note: {told}: " + ("the runs that aren't there count as failed" if args.missing == "fail" else "read as it is"))
+    counted = {"absent": absent, "short": short} if args.missing == "fail" else {}
+    _show_agents(df, _ks(args, df, say, counted.get("short", {})), graded, counted, args, gates, results, say)
     if graded:
         _show_grader(df, gates, results, say)
     if args.human_labels:
@@ -976,10 +1013,10 @@ def main(argv=None) -> int:
     return gates.close(results, say, args.json)
 
 
-def _ks(args, df: pd.DataFrame, say) -> list:
+def _ks(args, df: pd.DataFrame, say, short: dict) -> list:
     if args.k:
         return sorted(set(args.k))
-    fewest = int(df.groupby(["agent", "task_id"]).size().min())
+    fewest = min(int(n) + short.get(agent, {}).get(task, 0) for (agent, task), n in df.groupby(["agent", "task_id"]).size().items())
     if fewest >= 3:
         return [1, 3]
     if args.fail_pass_hat_k is not None:
@@ -993,9 +1030,13 @@ def _span(row, name: str) -> str:
     return f"{row[name]:.3f} [{row[name + '_low']:.3f}, {row[name + '_high']:.3f}]"
 
 
-def _show_agents(df, ks, graded, absent, args, gates, results, say) -> None:
+def _show_agents(df, ks, graded, counted, args, gates, results, say) -> None:
     rates, faults = agent_summary(df)
-    rel = reliability(df, ks, absent=absent)
+    rel = reliability(df, ks, **counted)
+    for agent, runs in rel.attrs["runs"].items():
+        again = int((df[df["agent"] == agent]["task_id"].value_counts() > runs).sum())
+        if again:
+            say(f"note: {agent} ran {again} tasks more often than the rest: their first {runs} runs count towards pass^k")
     lp = length_profile(df, threshold=args.bottleneck_threshold)
     results.update(agents=rates, faults=faults, reliability=rel, length_profile=lp)
     say("=" * 70)
@@ -1010,7 +1051,7 @@ def _show_agents(df, ks, graded, absent, args, gates, results, say) -> None:
     say("\nReliability (reference; unbiased over the trials per task; 95% interval over tasks)")
     say(pd.DataFrame({c: rel.apply(_span, axis=1, name=c) for c in shown}).to_string())
     if graded:
-        rel_graded = results["reliability_by_grader"] = reliability(df, ks, "graded_success", absent)
+        rel_graded = results["reliability_by_grader"] = reliability(df, ks, "graded_success", **counted)
         say("\n  ...and as the grader under audit would report it")
         say(pd.DataFrame({c: rel_graded.apply(_span, axis=1, name=c) for c in shown}).to_string())
     say("\nLength profile (success by required-tool count; q = per-step reliability "

@@ -13,6 +13,7 @@ import agent_eval
 import golden
 import judge_audit
 import scorecard
+from common import p_text
 from compare import paired_change, verdict
 from harness import load_jsonl, load_rubric, score_run
 from report import (
@@ -38,7 +39,7 @@ def two_runs() -> None:
     print(dimension_summary(df).to_string())
     wr = win_rate(compare_runs(df, rubric, "model_a", "model_b"), "model_a", "model_b")
     print(f"\nmodel_a minus model_b, task by task: {wr['change']:+.3f} [{wr['low']:+.3f}, {wr['high']:+.3f}], "
-          f"{wr['wins']} won, {wr['losses']} lost, exact p = {wr['p']:.4f}")
+          f"{wr['wins']} won, {wr['losses']} lost, exact {p_text(wr['p'])}")
     print("Where is the gap? Intervals widened for four looks:")
     wide = df.pivot(index=["dimension", "task_id"], columns="run", values="score")
     for dim, g in wide.groupby("dimension"):

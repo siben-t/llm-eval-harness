@@ -16,7 +16,7 @@ and every check can gate a build.
 | Would the grader pass an agent that did nothing? | `agent_eval.py --grader` |
 | How often does the agent get it right three times in a row? | `agent_eval.py` |
 | Is the new model better, or is the gain inside the noise? | `compare.py` |
-| Did fixing the rubric make the judge better? | `golden.py uplift` |
+| Did fixing the rubric make the judge better, or the raters? | `golden.py uplift` |
 | Does my gate block what it should? | `prove.py` |
 | Can I have all of that on one page? | `scorecard.py` |
 | No judge at all: numbers, formats, keywords, refusals | `cli.py` |
@@ -24,7 +24,7 @@ and every check can gate a build.
 ```bash
 pip install -r requirements.txt
 python demo.py                  # a tour on bundled data with planted faults, ending in output/scorecard.html
-python -m pytest -q tests       # 279 tests
+python -m pytest -q tests       # 375 tests
 ```
 
 Version 2 fixed ways for a gate to open that should have stayed shut. If you gate on
@@ -56,7 +56,7 @@ is wrong".
 |---|---|
 | `0` | every gated reading is verified |
 | `1` | one isn't |
-| `2` | a check could not run: missing file or column, a typo in a name, a crash. Never a pass |
+| `2` | a check could not run: missing file or column, a typo in a name, an option given twice, a crash. Never a pass |
 
 ## What the pass rate really is
 
@@ -79,6 +79,10 @@ model_delta: 232 items, 100 checked by a person
   of those it failed, truly good   12.0%   [5.6%, 23.8%]   50 checked
 ```
 
+That is `judge_alpha` on the answers of `model_delta` in the bundled data, from batch 3 on, after it
+went lenient. A label left blank is an error, because the ones a person can't decide are often the bad
+ones: `--missing against` counts it as not good, and `--missing drop` leaves it out.
+
 `pick` draws half from what the judge passed and half from what it failed, at random. That
 finds the judge's mistakes with few labels, and it means the labeled rows can't be counted
 as they are: the judge's error rates, computed on them alone, had an interval that was right
@@ -88,11 +92,36 @@ to say which: a label that could be about any of them is an error. Items judged 
 count once, however many runs there were. If each run judged the same answer again, `pick`
 and `truth` use the first.
 
-`golden.py uplift` compares a judge before and after a fix on the same held-out items. It
-refuses items that were used in the fix (`--used`). With `--enough 0.90` a judge that already
-agreed with the golden set needs no uplift, and must still agree with it after. Draw the
-held-out items at random too: a set made of the old judge's mistakes makes any new judge look
+### Did the fix work?
+
+`golden.py uplift` compares a judge with the golden set before and after a fix, on the same
+held-out items. It refuses items that were used in the fix (`--used`). With `--enough 0.90` a judge
+that already agreed with the golden set needs no uplift, and must still agree with it after. Draw
+the held-out items at random too: a set made of the old judge's mistakes makes any new judge look
 better.
+
+It works for people as well, and for any labels:
+
+```bash
+python golden.py uplift --golden golden.csv --before round1.csv --after round2.csv --margin 0.05 \
+                        --all-judges --map judge=annotator --map verdict=label
+```
+
+```
+150 held-out items
+  judges: 3 before and 3 after, taken together. An item counts once, at the share of them that match
+  matches the golden answer   before 68.7%   after 88.4%   change +19.8% [+14.5%, +24.6%]
+  84 items better, 18 worse   exact p < 0.0001
+  kappa   before 0.527   after 0.825   on 3 labels: borderline, compliant, violation
+```
+
+Two easy ways to fake an uplift are errors. One is a second round with fewer verdicts on an item
+than the first, until `--missing` says to count them against the uplift or to leave them out on both
+sides: without its wrong answers it would look like a better round. The other is a label the golden
+set doesn't have, until `--categories` says that it exists: "violates" before the rewrite and
+"violation" after it would do the same. A rater may be replaced, and then the report says that part
+of the change is who judged. The interval is over items: it says nothing about raters you haven't
+hired yet.
 
 ## Auditing an LLM judge
 
@@ -102,7 +131,7 @@ better.
 | **Self-preference** | β = PIR − null-PIR on near-equal pairs: how much more often it picks its own model's answer both ways round than it picks either of two others | arXiv:2604.22891 |
 | **Directional bias** | wrong answers passed (FPR) minus right answers failed (FNR) | arXiv:2609.12002 |
 | **Leniency to the strong** | FPR on the strongest examinee minus the weakest | arXiv:2609.12002 |
-| **Drift** | the change in FPR and FNR from the first batch to the last, and a test for a steady trend | |
+| **Drift** | the change in FPR and FNR from the first batch to the last, and a test for a steady trend. A golden set judged again in every batch is compared with itself, answer by answer | |
 | **Repeatability** | two runs on the same item: does it say the same thing? | |
 
 ```bash
@@ -125,6 +154,19 @@ x  judge_alpha: drift in wrong answers passed +0.189 [+0.085, +0.290], limit 0.1
 
 With `--monitor`, only `judge_alpha` fails.
 
+For a monthly check, judge the same golden set again and put the month in a `batch` column. Each
+answer is then compared with itself, which shows a smaller change than two different samples would,
+and every other check uses the latest verdict:
+
+```bash
+python judge_audit.py --binary months.csv --labels golden.csv --fail-drift 0.05 --monitor
+```
+
+Call the batches `2026-09` and `2026-10`, or number them without gaps: `batch_9`, `batch_10`. Names
+that don't say which comes first are an error until `--batches` gives the order. By the alphabet
+October comes before September, and by number month 1 comes before month 12, also when it is the
+January after.
+
 **No ground truth yet?** With three or more judges on the same items, Dawid-Skene estimates
 each one's error rates from the verdicts alone. On the bundled data the largest error is
 0.008. It assumes the judges make their mistakes independently. With exactly three that
@@ -135,6 +177,11 @@ Things worth knowing before pointing this at a real judge:
 
 - **Position bias needs both orders.** A pair shown one way is refused: there is no honest
   way to tell order from quality without the other.
+- **Eight answers to one question are not eight questions.** What made the judge slip on the
+  first is still there for the rest. The question is the unit here, whether several models
+  answered it, several judges read it, or it was judged again. For pairs that share a prompt, name
+  it in an `item_id` column. Counted as separate, 100 questions with eight models each gave
+  intervals that held the truth 85% of the time where 95% was promised.
 - **Two verdicts on a pair are one observation.** Counting them as two makes the interval up
   to three times too wide.
 - **A stronger model is not self-preference.** Near-equal pairs still differ a little. Pairs
@@ -211,9 +258,9 @@ until it can be. The grader is your code, so it runs in a process of its own. On
 that process, by `sys.exit(0)` or worse, ends the run with a 2 and never with a pass. That guards
 against accidents, not against a grader written to cheat: run one you don't trust in a sandbox.
 
-Tasks that an agent never ran are named, and a floor on pass^k is refused until you say how to
-count them: `--missing fail` or `--missing drop`. The ones that go missing are often the ones
-that hung.
+Tasks that an agent never ran, or ran less often than the rest, are named, and a floor on pass^k is
+refused until you say how to count what isn't there: `--missing fail` or `--missing drop`. The runs
+that go missing are often the ones that hung.
 
 ## Swapping a model
 
@@ -221,14 +268,17 @@ that hung.
 python compare.py --old old.json --new new.json --margin 0.02 --by category
 ```
 
-The same items under both, matched one by one. Ten items of 200 going from wrong to right
-with none the other way is p = 0.002 when they are matched, and p = 0.19 as two dashboards
-side by side.
+The same items under both, matched one by one, and with `--by` within each category too. Ten items
+of 200 going from wrong to right with none the other way is p = 0.002 when they are matched, and
+p = 0.19 as two dashboards side by side.
 
 `--margin` asks the question a swap needs answered: is the new one no worse by more than
 this? "No significant difference" doesn't say so, since a small sample finds no difference
 in anything. An item missing from one side is an error until you say how to count it, and so is
-a run without a score, because the ones that go missing are often the timeouts.
+a run without a score, or an item that ran less often than the rest, because the ones that go
+missing are often the timeouts. `--missing fail` counts those of the new side as failures. What the
+old side lacks is left out, because a test added since, or an outage during the old run, is no gain.
+Of a few items that ran more often than the rest the first runs count: a second try is no gain either.
 
 ## One page
 
@@ -311,10 +361,14 @@ whose real value is known and counts how often each 95% interval holds it:
 | old against new | 50 items, few changes | 99.9% | 85.8% |
 | a mean score | 200 tasks, 5% score 0 and the rest 0.95 | 96.5% | 93.4% |
 | kappa | 40 tasks, 6 runs each | 98.0% | 90.7% |
+| wrong answers passed, all labeled | 100 questions, 8 models each | 94.8% | 85.5% |
+| position bias | 100 prompts, 6 pairs each | 94.2% | 76.0% |
 
 The usual way is, in order: the judge's own rate, the labeled rows alone, every run counted as
-independent, a bootstrap over tasks, a t interval, another t interval, and a bootstrap over
-rows. Wilson, Newcombe, Fisher, McNemar, kappa and the trend test match scipy, statsmodels and
+independent, a bootstrap over tasks, a t interval, another t interval, a bootstrap over rows, and
+twice every row counted as a question of its own. The same run covers self-preference, leniency,
+drift and uplift. Across all its settings the intervals hold the truth between 93% and 99.9% of
+the time. Wilson, Newcombe, Fisher, McNemar, kappa and the trend test match scipy, statsmodels and
 scikit-learn to 5e-9 on 400 random cases. Student's t is an approximation, good to 0.003.
 
 A graded score needs more items than you may expect. Thirty scores between 0.85 and 0.95 look
@@ -340,11 +394,12 @@ the rest of this repository exists.
 One row per verdict, in `.csv`, `.tsv`, `.json` or `.jsonl`:
 
 ```jsonc
-// --binary: judge and examinee can be left out when there is only one; truth, batch and run are optional
+// --binary: judge and examinee can be left out when there is only one; truth, batch and run are optional.
+// batch is for drift: new items in each, or one golden set judged again
 {"item_id": "q17", "judge": "judge_a", "examinee": "bot-v2", "verdict": "pass", "truth": "fail", "batch": "week_3"}
 
-// --pairwise: each pair twice, with the two answers swapped in order 2
-{"pair_id": "p1", "judge": "judge_a", "order": 1, "first_model": "x", "second_model": "y",
+// --pairwise: each pair twice, with the two answers swapped in order 2. item_id, the prompt, is optional
+{"pair_id": "p1", "item_id": "q17", "judge": "judge_a", "order": 1, "first_model": "x", "second_model": "y",
  "first_quality": 0.7, "second_quality": 0.6, "verdict": "first"}
 
 // --tasks for agent_eval
@@ -373,7 +428,7 @@ One row per verdict, in `.csv`, `.tsv`, `.json` or `.jsonl`:
 | `adapters.py` `scorecard.py` `prove.py` | exports in, one page out, and proof that the gate works |
 | `cli.py` `harness.py` `checks.py` `report.py` `rubric.json` | scoring without a judge |
 | `make_*_data.py` `data/` | synthetic data with recorded faults |
-| `tests/` `validation/` | 279 tests, `test_review.py` among them: ways to fool these gates that worked once, and the simulations behind the table above |
+| `tests/` `validation/` | 375 tests, `test_review.py` among them: ways to fool these gates that worked once, and the simulations behind the table above |
 
 ## Limits
 

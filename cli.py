@@ -27,7 +27,7 @@ import sys
 
 import pandas as pd
 
-from common import Gates, guarded
+from common import Gates, Parser, guarded, p_text
 from harness import load_jsonl, load_rubric, overall_scores, score_run
 from report import (
     category_summary,
@@ -65,7 +65,7 @@ def run_name(path: str, override: str = None) -> str:
 
 @guarded
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(
+    p = Parser(
         prog="llm-eval",
         description="Rubric-driven offline scoring for saved LLM responses.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -162,7 +162,7 @@ def main(argv=None) -> int:
                   f"{wr['wins']}W / {wr['ties']}T / {wr['losses']}L of {wr['n']}")
             told = "shown" if wr["low"] > 0 or wr["high"] < 0 else "NOT shown: the interval includes zero"
             print(f"mean difference {wr['change']:+.3f} [{wr['low']:+.3f}, {wr['high']:+.3f}], "
-                  f"exact p = {wr['p']:.4f}: a real difference is {told}")
+                  f"exact {p_text(wr['p'])}: a real difference is {told}")
             print("\nLargest per-task gaps:")
             print(comparison.round(3).head(5).to_string())
         gates.add(f"{names[0]} minus {names[1]}", "matched tasks", wr["change"], wr["low"], wr["high"],
